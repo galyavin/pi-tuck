@@ -2,7 +2,7 @@ import { textOf } from "./tuck/core/content.js";
 import { PendingCut, StartingPrompt, Run, type CutEntry } from "./run.js";
 import { CUT_REPLY_FLOOR, requestReplyFloor, stoppedReplyRoom, carriesPrompt, thinkingOnlyLength, piContextSafetyMargin, loadPiRequestMath } from "./request-capacity.js";
 import { BUILD_ID } from "./build-id.js";
-import { lowestEffort, serverEfforts } from "./config-check.js";
+import { lowestEffort, pendingCheck, serverEfforts } from "./config-check.js";
 import { IncidentRecorder, attachReceipt, permittedEntries, receiptId, findReceiptEntry, type Receipt, type RecorderOptions } from "./diagnostics.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -359,11 +359,13 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // The act-now request asks for a short act, so it goes out at the server's lowest effort with a smaller cap. The cap sent is kept: a stop
     // at it is a full-cap stop, not a squeezed one.
     let actNowCap: number | undefined;
-    pi.on("before_provider_request", (event, ctx) => {
+    pi.on("before_provider_request", async (event, ctx) => {
         const model = ctx.model;
-        const rewritten = model?.api === "openai-completions" ? actNowPayload(event.payload, lowestEffort(serverEfforts.get(`${model.provider}/${model.id}`))) : undefined;
-        actNowCap = rewritten?.cap;
-        return rewritten?.payload;
+        if (model?.api !== "openai-completions" || !actNowPayload(event.payload, undefined)) { actNowCap = undefined; return undefined; }
+        await pendingCheck;
+        const rewritten = actNowPayload(event.payload, lowestEffort(serverEfforts.get(`${model.provider}/${model.id}`)))!;
+        actNowCap = rewritten.cap;
+        return rewritten.payload;
     });
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
     pi.on("message_start", (event, ctx) => { if (event.message.role === "user" && textOf(event.message.content) !== ACT_NOW) rearmLengthRetry(ctx); });

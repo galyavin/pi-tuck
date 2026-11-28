@@ -2,7 +2,8 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyPatch, checkModel, editText, findings, serverModel, stripComments, CONFIG_CHECK_ENTRY, serverEfforts } from '../src/config-check';
+import { applyPatch, checkModel, editText, findings, serverModel, stripComments, CONFIG_CHECK_ENTRY, serverEfforts, installConfigCheck } from '../src/config-check';
+import * as configCheck from '../src/config-check';
 import { statusText } from '../src/status';
 
 // Real /v1/models replies: mac-studio recorded 2026-11-20 (only the model entry was logged; the list wrapper is added) and 2026-11-26
@@ -156,4 +157,24 @@ test('no request for a provider outside models.json, or on a Pi without request 
 	const noFile = session(temp(), { hasUI: false });
 	await noFile.run();
 	expect(noFile.urls).toEqual([]);
+});
+
+test('the check started at session start stays pending until the server answers; the act-now request can wait for it', async () => {
+	serverEfforts.clear();
+	const dir = temp(); modelsFile(dir);
+	let answer!: () => void;
+	const fetch = (async () => { await new Promise<void>(r => { answer = r; }); return new Response(JSON.stringify(current)); }) as never;
+	const handlers: Record<string, (event: unknown, ctx: unknown) => void> = {};
+	const pi = { on: (name: string, handler: (event: unknown, ctx: unknown) => void) => { handlers[name] = handler; }, appendEntry: () => {} };
+	installConfigCheck(pi as never, { agentDir: dir, fetch });
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	handlers.session_start!({}, { hasUI: false, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K' }) } });
+	const pending = configCheck.pendingCheck;
+	expect(pending).toBeInstanceOf(Promise);
+	expect(serverEfforts.has('mac-studio/main')).toBe(false);
+	await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+	answer();
+	await pending;
+	expect(serverEfforts.get('mac-studio/main')).toEqual(['high', 'xhigh']);
+	expect(configCheck.pendingCheck).toBeUndefined();
 });

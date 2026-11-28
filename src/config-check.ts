@@ -21,6 +21,8 @@ const EFFORT_RANK = ["xlow", "minimal", "low", "medium", "xmedium", "high", "xhi
 export const lowestEffort = (efforts: readonly string[] | undefined) => EFFORT_RANK.find(e => efforts?.includes(e));
 /** The efforts each provider/model's server listed at this process's check; the act-now request reads them. */
 export const serverEfforts = new Map<string, string[]>();
+/** This process's check while it runs; the act-now request waits for it rather than go out without the efforts. */
+export let pendingCheck: Promise<void> | undefined;
 export function serverModel(body: unknown, id: string): ServerModel | undefined {
 	const data = (body as { data?: unknown } | null)?.data;
 	const entry = Array.isArray(data) ? data.find(m => (m as { id?: unknown } | null)?.id === id) as Record<string, unknown> | undefined : undefined;
@@ -165,6 +167,6 @@ export function installConfigCheck(pi: ExtensionAPI, deps: CheckDeps): void {
 	pi.on("session_start", (_event, ctx) => {
 		if (done) return;
 		done = true;
-		void checkModel(pi, ctx, deps);
+		pendingCheck = checkModel(pi, ctx, deps).finally(() => { pendingCheck = undefined; });
 	});
 }
