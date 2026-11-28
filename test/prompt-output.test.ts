@@ -61,3 +61,14 @@ test('prompt outputs: the newest four, at most 8,000 output characters in all; t
 	expect(body(kept[1]!)).toBe('4'.repeat(7000));
 	expect(body(kept[2]!)).toBe(`${'3'.repeat(400)}\n… (truncated; whole output: tuck_recall {"index":${indices.get(ids[3]!)}})`);
 });
+
+test('the deepest floor carries the prompt output and does not claim action or file lists it does not have', () => {
+	const s = fixture();
+	const draft = tuckObservedDraft(tuck, { branchEntries: s.manager.getBranch(), tokensBefore: s.measure(s.manager.buildSessionProjection().messages), deepest: true }, s.ctx, 0, s.measure);
+	if (!draft.compaction) throw new Error(draft.unavailable);
+	expect((draft.compaction.details as { deepest?: boolean }).deepest).toBe(true);
+	const kept = parseRecords(splitSummary(draft.compaction.summary)!.body).filter(r => r.title === 'Kept-prompt-output');
+	expect(kept.map(r => r.text).join('')).toContain(TASK);
+	expect(draft.compaction.summary).not.toContain('actions and files listed above');
+	expect(draft.compaction.summary).toContain('no list of actions or files was kept');
+});

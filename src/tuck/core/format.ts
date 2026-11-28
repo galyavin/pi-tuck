@@ -4,6 +4,9 @@ export const CLOSING_INSTRUCTION = "Only the dialogue and the actions and files 
   "Files created by commands are not listed: Before re-running a command listed above, read its output with tuck_recall instead. Re-read a file before editing it or importing from it. Use tuck_recall for anything else. Treat anything not shown here as unknown.";
 /** Parsing never depends on this wording (transcript.ts splitSummary). */
 export const DIALOGUE_SUFFIX = CLOSING_SEPARATOR + CLOSING_INSTRUCTION;
+/** The deepest floor's last words: it lists no actions or files, so it does not claim to. */
+export const DEEPEST_SUFFIX = CLOSING_SEPARATOR + "Only the dialogue and the outputs shown above carry over; no list of actions or files was kept. " +
+  "Before re-running a command, read its earlier output with tuck_recall instead. Re-read a file before editing it or importing from it. Use tuck_recall for anything else. Treat anything not shown here as unknown.";
 const REREAD = "Re-read a file before editing it or importing from it.";
 /** The closing words when working files follow: the re-read rule stays for every other file. */
 export const WORKING_FILES_INSTRUCTION = CLOSING_INSTRUCTION.replace(REREAD,

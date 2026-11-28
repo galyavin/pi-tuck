@@ -12,6 +12,8 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
   limit allows to give the full reply room. It used to go straight to the smallest possible summary (prompts cut to 80 characters, no
   actions or files), so the agent continued with almost no memory of its work. The smallest summary is now only the fallback when no
   ordinary trim gives the room.
+- Smallest summary: it now carries the outputs of commands a prompt told the agent to run (within the 8,000-character cap), and its
+  closing words no longer point to "actions and files listed above", since it keeps none.
 
 ## [1.10.3]
 
