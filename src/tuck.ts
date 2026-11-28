@@ -7,7 +7,7 @@ import { carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
 import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
 import { MAX_ACTION_LINES, MAX_LEDGER_LINES, actionItems, actionRecords, ledgerItems, ledgerRecords } from "./ledger.js";
-import { keptReadCandidates } from "./kept-reads.js";
+import { keptReadCandidates, promptOutputCandidates } from "./kept-reads.js";
 import { workingSetCandidates, type WorkingFile } from "./working-set.js";
 import { keptSearchCandidates } from "./kept-searches.js";
 import { fileObservations, thinkingRecords } from "./content-observations";
@@ -537,10 +537,10 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const keptResultCap = Math.min(Math.floor(0.20 * maxSummaryCharacters), 24000);
     const counts = new Map<string, number>();
     const prefix = [header, ...entries.slice(0, boundary)];
-    // Reads and searches share the lead rank, newest result first, and one
-    // allowance. Keep L2's independent four-item caps and whole-item skips.
-    const candidates = [...keptReadCandidates(prefix, indices, resolvable, carriedKeys), ...keptSearchCandidates(prefix, indices, resolvable)]
-        .sort((a, b) => b.sourceIndex! - a.sourceIndex! || Number(a.title === "Kept-search") - Number(b.title === "Kept-search"));
+    // Outputs a user prompt asked for lead (a message-driven agent's tasks); reads and searches follow, newest result first. One
+    // allowance; L2's independent four-item caps and whole-item skips.
+    const candidates = [...promptOutputCandidates(prefix, indices, resolvable), ...[...keptReadCandidates(prefix, indices, resolvable, carriedKeys), ...keptSearchCandidates(prefix, indices, resolvable)]
+        .sort((a, b) => b.sourceIndex! - a.sourceIndex! || Number(a.title === "Kept-search") - Number(b.title === "Kept-search"))];
     for (const record of candidates) {
         if ((counts.get(record.title!) ?? 0) === 4) continue;
         const extra = lineCost([record]);

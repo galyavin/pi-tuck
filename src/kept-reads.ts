@@ -1,6 +1,7 @@
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import { classifyBash } from "./bash-command";
 import { pathKey } from "./path-key";
+import { isDiscardedResponse } from "./protocol";
 import { isTextOnly, textOf } from "./tuck/core/content";
 import { extractPath } from "./tuck/core/tool-args";
 import type { TranscriptRecord } from "./tuck/core/transcript";
@@ -50,4 +51,36 @@ export function keptReadCandidates(entries: readonly (SessionEntry | SessionHead
 			text: `read ${read.path} (as recorded at #${sourceIndex}; no write or edit recorded since):\n${text}` });
 	}
 	return records;
+}
+
+const words = (text: string) => text.replace(/\s+/gu, " ").trim();
+/** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
+ * first. A message-driven agent receives its tasks this way, as tool results, so these stay whole while older observations go. */
+export function promptOutputCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
+	resolvable: (entry: SessionEntry) => boolean): TranscriptRecord[] {
+	const results = new Map<string, SessionEntry>(), named = new Map<string, string>();
+	let prompt: string | undefined;
+	for (const entry of entries) {
+		if (entry.type !== "message") continue;
+		const message = entry.message;
+		if (message.role === "user") { prompt = words(textOf(message.content)); continue; }
+		if (message.role === "toolResult") { results.set(message.toolCallId, entry); continue; }
+		if (message.role !== "assistant" || prompt === undefined || isDiscardedResponse(message)) continue;
+		for (const block of message.content) {
+			if (block.type !== "toolCall" || block.name !== "bash" || typeof (block.arguments as { command?: unknown })?.command !== "string") continue;
+			const command = (block.arguments as { command: string }).command, lead = words(command.split(/[|;&<>]|\d>/u)[0]!);
+			if (lead.includes(" ") && prompt.includes(lead)) named.set(block.id, command);
+		}
+		prompt = undefined;
+	}
+	const records: TranscriptRecord[] = [];
+	for (const [id, command] of named) {
+		const entry = results.get(id), sourceIndex = entry && indices.get(entry.id);
+		if (entry?.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError || !isTextOnly(entry.message.content) ||
+			sourceIndex === undefined || !resolvable(entry)) continue;
+		const text = textOf(entry.message.content);
+		if (text.length) records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex,
+			text: `bash ${words(command)} (run as a user prompt asked; output as recorded at #${sourceIndex}):\n${text}` });
+	}
+	return records.reverse();
 }
