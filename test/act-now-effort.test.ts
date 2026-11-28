@@ -47,9 +47,9 @@ test('a full-cap stall: the act-now request goes out at the lowest server effort
   const [first, actNow, next] = h.state.requestOptions;
   expect(first!.maxTokens).toBe(32_768);
   expect(actNow!.maxTokens).toBe(ACT_NOW_MAX_TOKENS);
-  expect(actNow!.payload.reasoning_effort).toBe('xlow');
+  expect(actNow!.reasoningEffort).toBe('xlow');
   expect(next!.maxTokens).toBe(32_768);
-  expect(next!.payload.reasoning_effort).not.toBe('xlow');
+  expect(next!.reasoningEffort).not.toBe('xlow');
   expect(h.faults).toEqual([]);
  } finally { await h.cleanup(); }
 });
