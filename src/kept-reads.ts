@@ -53,6 +53,8 @@ export function keptReadCandidates(entries: readonly (SessionEntry | SessionHead
 	return records;
 }
 
+/** At most this many outputs, newest first, holding at most this much output text in all; the rest is cut with a pointer. */
+export const MAX_PROMPT_OUTPUTS = 4, MAX_PROMPT_OUTPUT_CHARACTERS = 8000;
 const words = (text: string) => text.replace(/\s+/gu, " ").trim();
 /** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
  * first. A message-driven agent receives its tasks this way, as tool results, so these stay whole while older observations go. */
@@ -74,13 +76,18 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		prompt = undefined;
 	}
 	const records: TranscriptRecord[] = [];
-	for (const [id, command] of named) {
+	let room = MAX_PROMPT_OUTPUT_CHARACTERS;
+	for (const [id, command] of [...named].reverse()) {
 		const entry = results.get(id), sourceIndex = entry && indices.get(entry.id);
 		if (entry?.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError || !isTextOnly(entry.message.content) ||
 			sourceIndex === undefined || !resolvable(entry)) continue;
 		const text = textOf(entry.message.content);
-		if (text.length) records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex,
-			text: `bash ${words(command)} (run as a user prompt asked; output as recorded at #${sourceIndex}):\n${text}` });
+		if (!text.length) continue;
+		const kept = text.length <= room ? text : `${text.slice(0, room)}\n… (truncated; whole output: tuck_recall {"index":${sourceIndex}})`;
+		records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex,
+			text: `bash ${words(command)} (run as a user prompt asked; output as recorded at #${sourceIndex}):\n${kept}` });
+		room -= Math.min(room, text.length);
+		if (!room || records.length === MAX_PROMPT_OUTPUTS) break;
 	}
-	return records.reverse();
+	return records;
 }

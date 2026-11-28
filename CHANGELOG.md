@@ -7,8 +7,8 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ### Fixed
 
-- Summary: the output of a command a prompt told the agent to run (such as "New telex. Run: telex read NAME") is now carried whole, newest
-  four first, ahead of kept reads and searches. An agent driven by messages gets its tasks only as such tool results, and the summary kept
+- Summary: the output of a command a prompt told the agent to run (such as "New telex. Run: telex read NAME") is now carried, newest four
+  first and at most 8,000 characters in all (the rest is cut with a recall pointer), ahead of kept reads and searches. An agent driven by messages gets its tasks only as such tool results, and the summary kept
   just a pointer to them, so a queued task could fall out of view after a cut.
 
 ## [1.10.2]

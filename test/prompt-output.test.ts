@@ -41,3 +41,23 @@ test('the output of a command a user prompt names stays whole in the summary; ot
 	expect(kept[0]!.text).toContain(TASK);
 	expect(kept[0]!.text!.startsWith('bash telex read rw-builder 2>&1 (run as a user prompt asked;')).toBe(true);
 });
+
+test('prompt outputs: the newest four, at most 8,000 output characters in all; the overflow is cut with a recall pointer', () => {
+	const cwd = '/prompt-output-cap', manager = SessionManager.inMemory(cwd);
+	manager.getHeader()!.cwd = cwd;
+	const ids: string[] = [];
+	for (let i = 0; i < 6; i++) {
+		manager.appendMessage({ role: 'user', content: `New telex. Run: telex read me (${i})`, timestamp: 0 });
+		manager.appendMessage(answer([{ type: 'toolCall', id: `t${i}`, name: 'bash', arguments: { command: 'telex read me' } }], 'toolUse'));
+		ids.push(manager.appendMessage({ role: 'toolResult', toolCallId: `t${i}`, toolName: 'bash', isError: false,
+			content: [{ type: 'text', text: String(i).repeat(i === 4 ? 7000 : 600) }], timestamp: 0 }));
+		manager.appendMessage(answer([{ type: 'text', text: 'Done.' }]));
+	}
+	const indices = buildGlobalIndexById(manager.getEntries());
+	const kept = promptOutputCandidates([manager.getHeader()!, ...manager.getBranch()], indices, () => true);
+	expect(kept.map(r => r.sourceIndex)).toEqual([5, 4, 3].map(i => indices.get(ids[i]!)));
+	const body = (r: (typeof kept)[number]) => r.text!.slice(r.text!.indexOf('\n') + 1);
+	expect(body(kept[0]!)).toBe('5'.repeat(600));
+	expect(body(kept[1]!)).toBe('4'.repeat(7000));
+	expect(body(kept[2]!)).toBe(`${'3'.repeat(400)}\n… (truncated; whole output: tuck_recall {"index":${indices.get(ids[3]!)}})`);
+});
