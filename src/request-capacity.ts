@@ -51,6 +51,27 @@ export async function piContextSafetyMargin(math?: PiRequestMath): Promise<numbe
     } catch { return 4_096; }
 }
 
+/** The largest input Pi still gives a reply of `reply` tokens, read from Pi's own clamp rather than a copied formula. Pi 1.2-1.6 keep a fixed
+ * margin, so this is window - margin - reply. Pi 1.7 keeps 15% of the input while that leaves 32,768 output, so at long context with a large
+ * maxTokens it is lower. The clamp only reads the window and the estimate, and an estimate is a reply's usage plus what follows it, so a
+ * context of one assistant reply whose usage is `input` asks Pi about any input size. Pi's cap never grows with the input, so search.
+ * Without Pi's request arithmetic: window - margin - reply. */
+export function piInputFor(math: PiRequestMath | undefined, window: number, reply: number, margin: number): number {
+    const fixed = window - margin - reply;
+    if (!math || !(window > 0) || !Number.isSafeInteger(window)) return fixed;
+    const cap = (input: number) => math.clampMaxTokensToContext({ contextWindow: window, maxTokens: window } as never,
+        { messages: [{ role: 'assistant', content: [], api: 'openai-completions', provider: 'pi-tuck', model: 'probe', stopReason: 'stop', timestamp: 0,
+            usage: { input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }] } as never, window);
+    // Pi's cap bottoms out at one token even past the window; a cap counts only while it fits beside the fixed margin.
+    const gives = (input: number) => { const c = cap(input); return c >= reply && input + margin + c <= window; };
+    try {
+        if (!gives(0)) return fixed;
+        let low = 0, high = window;
+        while (low < high) { const mid = Math.ceil((low + high) / 2); if (gives(mid)) low = mid; else high = mid - 1; }
+        return low;
+    } catch { return fixed; }
+}
+
 /** A length stop with visible reasoning but no visible answer or work. */
 export const thinkingOnlyLength = (message: AgentMessage): boolean => message.role === 'assistant' && message.stopReason === 'length' &&
     message.content.length > 0 && message.content.every(block => block.type === 'thinking');

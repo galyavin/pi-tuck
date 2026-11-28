@@ -1,6 +1,6 @@
 import { textOf } from "./tuck/core/content.js";
 import { PendingCut, StartingPrompt, Run, type CutEntry } from "./run.js";
-import { CUT_REPLY_FLOOR, requestReplyFloor, stoppedReplyRoom, carriesPrompt, thinkingOnlyLength, piContextSafetyMargin, loadPiRequestMath } from "./request-capacity.js";
+import { CUT_REPLY_FLOOR, requestReplyFloor, stoppedReplyRoom, carriesPrompt, thinkingOnlyLength, piContextSafetyMargin, piInputFor, loadPiRequestMath } from "./request-capacity.js";
 import { BUILD_ID } from "./build-id.js";
 import { lowestEffort, pendingCheck, serverEfforts } from "./config-check.js";
 import { IncidentRecorder, attachReceipt, permittedEntries, receiptId, findReceiptEntry, type Receipt, type RecorderOptions } from "./diagnostics.js";
@@ -226,6 +226,17 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const piMath = await loadPiRequestMath();
     const piMargin = options.requestReserve ? 0 : await piContextSafetyMargin(piMath);
     const piClamp = piMath?.clampMaxTokensToContext;
+    // The largest input Pi still gives `reply` tokens (Pi 1.7's margin grows with the input). A host reserve keeps the fixed arithmetic.
+    const inputCache = new Map<string, number>();
+    const inputFor = (ctx: ExtensionContext, reply: number) => {
+        const window = contextWindow(ctx), key = `${window}:${reply}`;
+        let input = inputCache.get(key);
+        if (input === undefined) {
+            if (inputCache.size > 256) inputCache.clear();
+            inputCache.set(key, input = piInputFor(options.requestReserve ? undefined : piMath, window, reply, piMargin));
+        }
+        return input;
+    };
     const cutAt = options.cutAt ?? DEFAULT_CUT_AT;
     if (!validCutAt(cutAt)) throw new Error("Invalid cut point: cutAt must be a number above 0 and at most 1");
     const view = (ctx: ExtensionContext, threshold = false) => (threshold && run?.expired ? liveCut : run?.cut ?? liveCut).view(ctx);
@@ -416,13 +427,13 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const limits = (ctx: ExtensionContext) => {
         const reserve = responseReserve(ctx);
         const floor = options.requestReserve || !ctx.model ? reserve : requestReplyFloor(ctx.sessionManager.getBranch(), reserve, ctx.model, floorMinimum);
-        // After a length stop the trim point moves so the next reply gets the raised room by Pi's clamp math: Pi gives a request
-        // min(maxTokens, window - input - margin), so the room is window - margin - raised. Admission (floor, hard line) stays as without a
+        // After a length stop the trim point moves so the next reply gets the raised room by Pi's clamp math: the room is the largest input
+        // Pi still gives the raised reply (window - margin - raised under a fixed margin). Admission (floor, hard line) stays as without a
         // stop: the raise asks cuts for more reply room, it never refuses a request Pi would send. No stop: exactly the reserve, as before.
         const raised = options.requestReserve || !ctx.model ? undefined : stoppedReplyRoom(ctx.sessionManager.getBranch(), ctx.model, contextWindow(ctx), piMargin);
-        const response = raised === undefined ? reserve : Math.max(reserve, raised + piMargin), room = inputRoom(response, ctx);
-        const hardLine = Math.min(Math.max(contextWindow(ctx) - reserve, contextWindow(ctx) - piMargin - floor), calibration.lastCeiling ?? Infinity);
-        return { response, room, hardLine, replyFloor: floor };
+        const response = raised === undefined ? reserve : Math.max(reserve, contextWindow(ctx) - inputFor(ctx, raised)), room = inputRoom(response, ctx);
+        const hardLine = Math.min(Math.max(contextWindow(ctx) - reserve, inputFor(ctx, floor)), calibration.lastCeiling ?? Infinity);
+        return { response, room, hardLine, replyFloor: floor, want: Math.max(reserve - piMargin, raised ?? -Infinity) };
     };
     const preservePrefix = (ctx: ExtensionContext) => ctx.model !== undefined &&
         options.cacheSensitiveModels?.includes(`${ctx.model.provider}/${ctx.model.id}`);
@@ -430,7 +441,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // Thrash-adaptive trigger. Only in a branch whose cuts drop files the agent then re-reads unchanged (thrash.ts): there the trigger moves
     // to native's line, max(window - reserve, keepRecentTokens + the oldest turn), mirrored as max(band, keepRecentTokens) (parked 4302e2c).
     // Its cap keeps the reply room a cut aims for (the reply floor, at least CUT_REPLY_FLOOR) and, after a length stop, 1.7.0's raised reply
-    // room: window - Pi's margin - the largest of these, less the trigger margin. Cuts still plan to the band. Admission (floor, hard line) is unchanged. Off with an explicit cutAt, a cache-
+    // room: the largest input Pi still gives the largest of these, less the trigger margin. Cuts still plan to the band. Admission (floor, hard line) is unchanged. Off with an explicit cutAt, a cache-
     // sensitive model, or a host reserve; in a branch without thrash it returns nothing and the trigger is the band, as in 1.7.0.
     const triggerLine = (ctx: ExtensionContext, room: number): number | undefined => {
         if (options.cutAt !== undefined || options.requestReserve || !ctx.model || preservePrefix(ctx)) return undefined;
@@ -438,7 +449,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (!thrashing(branch)) return undefined;
         const { hardLine, replyFloor } = limits(ctx), raised = stoppedReplyRoom(branch, ctx.model, contextWindow(ctx), piMargin) ?? 0;
         const reply = Math.max(replyFloor, CUT_REPLY_FLOOR, raised);
-        const cap = Math.min(hardLine, contextWindow(ctx) - piMargin - reply) - Math.ceil(Math.max(0, room) * TRIGGER_MARGIN_FRACTION);
+        const cap = Math.min(hardLine, inputFor(ctx, reply)) - Math.ceil(Math.max(0, room) * TRIGGER_MARGIN_FRACTION);
         return Math.min(cap, settingsFor().getCompactionSettings(ctx.model).keepRecentTokens);
     };
     // Lean line (lean.ts): once the branch has a cut and a measured growth rate, a cut also becomes due at K + sqrt(2(K + R)·δ / h), the
@@ -543,7 +554,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             if (retry === 3) return lastAttempt();
             // Shrink in the planner's units by Pi's measured shortfall, at most three times. Once we reach the original room,
             // use its existing band/room policy; admission below the room is deliberately unchanged.
-            target = Math.max(room, Math.floor(target * (contextWindow(ctx) - piMargin - limits(ctx).replyFloor) / check.estimate));
+            target = Math.max(room, Math.floor(target * inputFor(ctx, limits(ctx).replyFloor) / check.estimate));
             decision = replan(target);
             if (decision.kind === "defer" || decision.kind === "fault") return lastAttempt();
         }
@@ -1098,7 +1109,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const saved = ctx.sessionManager.buildSessionProjection().messages, before = conversationTokens(projectContext(saved, ctx));
         const mandatory = requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), asIs, ctx.getSystemPrompt()) + conversationTokens(host) + conversationTokens(pending);
         const previousSummary = saved.find(message => message.role === "compactionSummary")?.summary;
-        const { response, room } = limits(ctx), want = response - piMargin, band = decisionBand(ctx, room);
+        const { want, room } = limits(ctx), band = decisionBand(ctx, room);
         let target = room;
         for (let attempt = 0; attempt < 4 && fits(mandatory, target, ctx); attempt++) {
             const targetBand = target === room ? band : target;
