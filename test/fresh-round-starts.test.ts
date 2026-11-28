@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { SessionManager, type ExtensionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { harness } from './budget-fixture';
 
@@ -65,7 +65,7 @@ function draft(afterDiscarded: 'nothing' | 'a prompt' | 'hidden', newPrompt: boo
 	if (afterDiscarded === 'hidden') manager.appendContextEdit(discarded, null);
 	if (afterDiscarded === 'a prompt') manager.appendMessage({ role: 'user', content: 'Task 2', timestamp: clock += 1000 });
 	const ctx = { sessionManager: manager, cwd: '/testbed', model: { contextWindow: WINDOW, maxTokens: RESPONSE, provider: 'p', id: 'p', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const measure = (messages: never[]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: never[]) => projectedConversationTokens(messages, ctx);
 	return tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages as never), newPrompt }, ctx, 20000, measure as never, {}, true);
 }
 const inRun: [string, 'nothing' | 'a prompt' | 'hidden', boolean, 'fresh' | 'history'][] = [

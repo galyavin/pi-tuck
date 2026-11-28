@@ -94,7 +94,7 @@ function recallAttempts(branch: readonly SessionEntry[]): ReadonlyMap<string, Re
 		if (entry.type === "custom" && policy.readAttemptMarker && entry.customType === policy.attemptMarkerType) {
 			current = null;
 			try {
-				const marker = policy.readAttemptMarker!(entry);
+				const marker = policy.readAttemptMarker(entry);
                 if (!marker) continue;
 				identities.add(marker.nodeId);
 				if (marker.attemptId && counts.get(entry.id) === 1)
@@ -124,7 +124,7 @@ function readable(entry: SessionEntry, attempts?: ReadonlyMap<string, RecordedAt
 	else if (entry.type === "custom_message")
 		value = { role: "custom", text: textContent(entry.content) };
 	else if (entry.type === "message") {
-		const message = entry.message;
+		const message = entry.message, link = links?.get(entry.id);
 		if (message.role === "user" || message.role === "assistant" || message.role === "custom")
 			value = { role: message.role, text: textContent(message.content, message.role === "assistant"),
 				...(message.role === "assistant" && message.stopReason !== undefined ? { stopReason: message.stopReason } : {}) };
@@ -135,7 +135,7 @@ function readable(entry: SessionEntry, attempts?: ReadonlyMap<string, RecordedAt
 			toolName: message.toolName.slice(0, MAX_TOOL_METADATA),
 			toolCallId: message.toolCallId.slice(0, MAX_TOOL_METADATA),
 			isError: message.isError,
-			...(links?.has(entry.id) ? { producerRead: { entryId: links.get(entry.id)!.entryId, offset: links.get(entry.id)!.offset, limit: links.get(entry.id)!.limit }, producerTime: links.get(entry.id)!.sourceTime } : {}),
+			...(link ? { producerRead: { entryId: link.entryId, offset: link.offset, limit: link.limit }, producerTime: link.sourceTime } : {}),
 			...(message.toolName.length > MAX_TOOL_METADATA || message.toolCallId.length > MAX_TOOL_METADATA
 				? { metadataTruncated: true as const } : {}),
 		};

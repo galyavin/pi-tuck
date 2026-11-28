@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { carriedTailTokens, conversationTokens, measurableConversationTokens } from '../src/budget';
+import { carriedTailTokens, conversationTokens, projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft, type Tuck } from '../src/tuck';
 import { assertNativeToolRounds } from '../src/protocol';
 
@@ -22,7 +22,7 @@ function fixture(userTokens: number, reasoning = 0, fresh = false) {
     manager.appendMessage({ role: 'toolResult', toolCallId: 'fresh', toolName: 'read', isError: false, timestamp: 0, content: [{ type: 'text', text: result }] });
   }
   const ctx = { sessionManager: manager, cwd: '/part5-tail', model: { contextWindow: 131072, maxTokens: 16384 } } as unknown as ExtensionContext;
-  const measure = (messages: Parameters<typeof conversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+  const measure = (messages: Parameters<typeof conversationTokens>[0]) => projectedConversationTokens(messages, ctx);
   let compiledIds: readonly string[] = [];
   const observing: Tuck = { ...tuck, compileDialogue: input => {
     compiledIds = input.sourceEntryIds!;

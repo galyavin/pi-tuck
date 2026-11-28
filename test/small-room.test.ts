@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test, expect } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { DEFAULT_CUT_AT, bandOf, decideCut, measurableConversationTokens, planningReserve, type Plan } from '../src/budget';
+import { DEFAULT_CUT_AT, bandOf, decideCut, projectedConversationTokens, planningReserve, type Plan } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { harness } from './budget-fixture';
 
@@ -50,7 +50,7 @@ function recordedBoundary() {
 test('a 16k room, a live system part and a slow tokenizer: the boundary 1.0.1 refused drafts a cut, as the tool-loop trigger decides it', () => {
 	const manager = recordedBoundary();
 	const ctx = { sessionManager: manager, cwd: join(tmpdir(), 'p'), model: { contextWindow: WINDOW, maxTokens: RESPONSE, provider: 'p', id: 'p', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const measure = (m: never[]) => measurableConversationTokens(m, ctx);
+	const measure = (m: never[]) => projectedConversationTokens(m, ctx);
 	const before = measure(manager.buildSessionProjection().messages as never[]);
 	const band = bandOf(ROOM, DEFAULT_CUT_AT), fits = (tokens: number, limit: number) => Math.ceil(tokens * FACTOR) < limit;
 	// The request is over the room: a cut is due, and the conversation may take what the room holds beyond the system part.

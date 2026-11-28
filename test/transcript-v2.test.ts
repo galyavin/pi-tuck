@@ -6,7 +6,7 @@ import { filterOmittedSummary, projectedMessages } from '../src/omissions';
 import { blockRecords, decorateRecord, isDialogue, omissionRecord } from '../src/tuck/core/brief';
 import { actionRecords, ledgerRecords } from '../src/ledger';
 import { shrinkDialogue, wholeDialogue } from '../src/tuck/core/shrink';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import type { SourceTime } from '../src/tuck/core/source-time';
 import { generator, session } from './random-sessions';
@@ -345,7 +345,7 @@ test('a cut writes the initiating prompt, its omission, the current input and th
 		manager.appendMessage({ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(4000) }], isError: false, timestamp: 1 });
 	}
 	const ctx = { sessionManager: manager, cwd: '/cut', model: { contextWindow: 32000, maxTokens: 8192, provider: 'probe', id: 'probe', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 	const draft = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages) }, ctx, 4096, measure, {}, true);
 	if (!draft.compaction) throw new Error(draft.unavailable);
 	const { summary } = draft.compaction, split = splitSummary(summary)!;

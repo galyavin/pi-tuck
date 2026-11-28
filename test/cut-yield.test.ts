@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test, expect } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { bandOf, decideCut, measurableConversationTokens, planningReserve, type Plan, type Target } from '../src/budget';
+import { bandOf, decideCut, projectedConversationTokens, planningReserve, type Plan, type Target } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 // The tool-loop trigger's decision (compaction.ts turn_end) on a growing session: real decideCut, planningReserve and draft, factor 1.
 // `mandatory` stands for the system prompt and tools. A native tail that may fill the whole room left a 32k session just under the band
@@ -15,7 +15,7 @@ function drive(window: number, response: number, mandatory: number, turns: numbe
   let clock = 1_700_000_000_000; const stamp = () => (clock += 1000);
   const manager = SessionManager.inMemory(join(tmpdir(), 'p'));
   const ctx = { sessionManager: manager, cwd: join(tmpdir(), 'p'), model: { contextWindow: window, maxTokens: response, provider: 'p', id: 'p', api: 'openai-completions' } } as unknown as ExtensionContext;
-  const measure = (m: never[]) => measurableConversationTokens(m, ctx);
+  const measure = (m: never[]) => projectedConversationTokens(m, ctx);
   const room = window - response, band = bandOf(room, cutAt), fits = (t: number, l: number) => t < l;
   const cuts: { turn: number; before: number; after: number; mode?: string; target: Target }[] = []; const faults: string[] = [];
   let c = 0;

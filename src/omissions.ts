@@ -5,7 +5,7 @@ import { textOf } from "./tuck/core/content";
 import { isDiscardedResponse } from "./protocol";
 import { createRecall, type RecallPolicy } from './recall';
 /** Native branch edits supply exclusion; original global indices supply provenance. */
-export function omittedSourceIndices(entries: readonly SessionEntry[], branch: readonly SessionEntry[]): ReadonlySet<number> {
+function omittedSourceIndices(entries: readonly SessionEntry[], branch: readonly SessionEntry[]): ReadonlySet<number> {
  const edits = new Set<string>();
  for (const entry of branch) if (entry.type === 'context_edit') {
   if (entry.replacement !== null) throw new Error('pi-tuck does not support replacement context edits');
@@ -71,7 +71,7 @@ export function filterOmittedSummary(summary: string, omitted: ReadonlySet<numbe
 }
 
 /** Custom quotes carry native entry identity; no text matching or legacy fallback. */
-export function filterCustomQuotes(summary: string, entries: readonly SessionEntry[], branch: readonly SessionEntry[], policy: RecallPolicy = {}): string {
+function filterCustomQuotes(summary: string, entries: readonly SessionEntry[], branch: readonly SessionEntry[], policy: RecallPolicy = {}): string {
  const split = splitSummary(summary);
  if (!split) throw new Error('Cannot resolve custom sources in an unsupported compaction summary');
  const { body, closing, version } = split;
@@ -98,7 +98,7 @@ type ProjectedMessages = ReturnType<ExtensionContext['sessionManager']['buildSes
 /** The saved conversation as this compactor delivers it: native omissions and ineligible custom quotes removed from its own summaries. A
  * summary of another format (Pi's own /compact before pi-tuck was loaded, an empty draft) cannot be filtered and goes out as it is, as
  * native Pi sends it; the next pi-tuck cut replaces it. Failing closed on it left such a session unable to send any prompt (issue #1). */
-function projectMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy: RecallPolicy | undefined): ProjectedMessages {
+export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy?: RecallPolicy): ProjectedMessages {
  const entries = ctx.sessionManager.getEntries(), branch = ctx.sessionManager.getBranch();
  const omitted = omittedSourceIndices(entries, branch);
  const lastCut = branch.findLastIndex(entry => entry.type === 'compaction');
@@ -113,11 +113,4 @@ function projectMessages(messages: ProjectedMessages, ctx: ExtensionContext, pol
  return messages.map(message => message.role === 'compactionSummary' && splitSummary(message.summary) !== undefined
   ? { ...message, summary: filterCustomQuotes(filterOmittedSummary(message.summary, omitted, entries,
       cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set()), entries, branch, policy) } : message);
-}
-export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy?: RecallPolicy): ProjectedMessages {
- return projectMessages(messages, ctx, policy);
-}
-/** The planner's name for the same projection (kept for its callers). */
-export function measurableMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy?: RecallPolicy): ProjectedMessages {
- return projectMessages(messages, ctx, policy);
 }

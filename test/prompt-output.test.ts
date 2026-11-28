@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { promptOutputCandidates } from '../src/kept-reads';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { buildGlobalIndexById } from '../src/tuck/core/global-indices';
@@ -26,7 +26,7 @@ function fixture() {
 	manager.appendMessage(answer([{ type: 'text', text: 'Working on T2.' }]));
 	manager.appendMessage({ role: 'user', content: 'Continue.', timestamp: 0 });
 	const ctx = { cwd, sessionManager: manager, model: { contextWindow: 131072, maxTokens: 8192 } } as unknown as ExtensionContext;
-	const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 	return { manager, ctx, measure, task, later };
 }
 

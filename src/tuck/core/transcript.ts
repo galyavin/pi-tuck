@@ -15,8 +15,8 @@ export const smallOriginalArguments = (value: unknown, maxCharacters = MAX_PRODU
 };
 
 interface RecordFields {
-  sourceTime?: import("./source-time").SourceTime;
-  sourceTimes?: ({ sourceIndex: number } & import("./source-time").SourceTime)[];
+  sourceTime?: SourceTime;
+  sourceTimes?: ({ sourceIndex: number } & SourceTime)[];
   sourceEntryId?: string;
   role?: "user" | "assistant" | "custom" | "bashExecution" | "toolResult";
   sourceIndex?: number;

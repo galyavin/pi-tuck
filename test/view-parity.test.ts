@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import { BAND, HOST, ROOM, WINDOW, harness, receiptOf, referenceSystemPart } from './budget-fixture';
-import { measurableConversationTokens, planningReserve } from '../src/budget';
+import { projectedConversationTokens, planningReserve } from '../src/budget';
 import { tuck, tuckDraft, tuckObservedDraft, type DraftMode } from '../src/tuck';
 
 // Compare saved cuts with independently compiled plans at the numeric targets.
@@ -21,7 +21,7 @@ const MANDATORY_MANUAL = 12052 + HOST;
 async function manualCut(latest: number) {
 	let found: { band: Plan; room: Plan; before: number } | undefined;
 	const h = await harness({ at: 'prompt', complete: 60000, host: HOST, onBeforeCompact: (event, ctx) => {
-		const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+		const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 		const plan = (limit: number): Plan => planned(tuckDraft(tuck, event, ctx, planningReserve(WINDOW, limit, 1, MANDATORY_MANUAL), measure, {}, true, true));
 		found = { room: plan(ROOM), band: plan(BAND), before: measure(ctx.sessionManager.buildSessionProjection().messages) };
 	} });
@@ -62,8 +62,8 @@ test('an operator cut takes a band draft before any room fallback', async () => 
 // At a tool boundary the compactor plans the cut itself; the same two plans, from the same state, are computed in a hook that runs first.
 async function boundary(options: { history: number; oneTurn: boolean; complete: number; fresh?: number }) {
 	const found: { band: Plan; room: Plan; before: number; mandatory: number; total: number }[] = [];
-	const h = await harness({ at: 'tool', host: HOST, ...options, fresh: options.fresh ?? 100, onBoundary: (event: { context: { contextMessages: Parameters<typeof measurableConversationTokens>[0] } }, ctx) => {
-		const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+	const h = await harness({ at: 'tool', host: HOST, ...options, fresh: options.fresh ?? 100, onBoundary: (event: { context: { contextMessages: Parameters<typeof projectedConversationTokens>[0] } }, ctx) => {
+		const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 		const saved = event.context.contextMessages, pi = h.extension();
 		const toolsJson = JSON.stringify(pi.getAllTools().filter(t => pi.getActiveTools().includes(t.name)).map(t => ({ name: t.name, description: t.description, parameters: t.parameters })));
 		const mandatory = referenceSystemPart(saved, ctx.getSystemPrompt(), toolsJson) + HOST, before = measure(saved);
@@ -129,7 +129,7 @@ test('a tool boundary with different plan forms follows the amount-only rule', a
 async function prompt(options: { history: number; complete: number }) {
 	const found: { band: Plan; room: Plan; before: number; mandatory: number; total: number }[] = [];
 	const h = await harness({ at: 'prompt', host: HOST, ...options, onPrompt: ctx => {
-		const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+		const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 		const mandatory = h.promptTokens() + h.mandatory + HOST, before = measure(ctx.sessionManager.buildSessionProjection().messages);
 		if (before + mandatory < BAND) return;
 		const plan = (limit: number): Plan => planned(tuckObservedDraft(tuck, { branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before, newPrompt: true, keepRecentTokens: h.settings.getCompactionSettings(ctx.model).keepRecentTokens }, ctx, planningReserve(WINDOW, limit, 1, mandatory), measure, {}, false));

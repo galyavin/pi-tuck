@@ -1,5 +1,5 @@
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens, planningReserve, bandOf, DEFAULT_CUT_AT } from '../src/budget';
+import { projectedConversationTokens, planningReserve, bandOf, DEFAULT_CUT_AT } from '../src/budget';
 
 const WORDS = 'parser cache index token budget summary recall branch module schema router worker queue retry timeout config build test lint deploy migrate session window ledger anchor cursor shard vector'.split(' ');
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -27,7 +27,7 @@ export function part3Fixture(turns = 240, window = 131072, response = 16384, man
   }
   manager.appendMessage({ role: 'user', content: 'Continue the current task.', timestamp: stamp() });
   const ctx = { sessionManager: manager, cwd: '/part3-synthetic', model: { contextWindow: window, maxTokens: response } } as unknown as ExtensionContext;
-  const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+  const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
   const before = measure(manager.buildSessionProjection().messages);
   const reserve = planningReserve(window, bandOf(window - response, DEFAULT_CUT_AT), 1, mandatory);
   return { manager, ctx, measure, before, reserve };

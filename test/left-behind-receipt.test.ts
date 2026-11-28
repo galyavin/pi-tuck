@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft, tuckRecall } from '../src/tuck';
 
 // A tool result too large for the room is refused while it is the round's answer: it must reach the model whole, and cannot. When that run
@@ -26,7 +26,7 @@ function session(after: After, newPrompt = false) {
 	if (after.startsWith('aborted')) manager.appendMessage(reply([], 'aborted', clock += 1000));
 	if (after.endsWith('prompt')) user(`Task 2: ${words(60, 2)}`);
 	const ctx = { sessionManager: manager, cwd: '/testbed', model: { contextWindow: 32768, maxTokens: 16384, provider: 'p', id: 'p', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const measure = (messages: never[]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: never[]) => projectedConversationTokens(messages, ctx);
 	const before = measure(manager.buildSessionProjection().messages as never);
 	return { draft: tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: before, newPrompt }, ctx, 20000, measure as never, {}, true), manager, receipt, before };
 }
@@ -60,7 +60,7 @@ test('a prompt too large for the room is refused once; the next prompt cuts it a
 	const manager = SessionManager.inMemory('/testbed');
 	const user = (text: string) => manager.appendMessage({ role: 'user', content: text, timestamp: clock += 1000 });
 	const ctx = { sessionManager: manager, cwd: '/testbed', model: { contextWindow: 32768, maxTokens: 16384, provider: 'p', id: 'p', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const measure = (messages: never[]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: never[]) => projectedConversationTokens(messages, ctx);
 	const draft = () => tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages as never) }, ctx, 20000, measure as never, {}, true);
 	user(`Task 1: ${words(60, 1)}`);
 	manager.appendMessage(reply([{ type: 'text', text: words(200, 4) }], 'stop', clock += 1000));

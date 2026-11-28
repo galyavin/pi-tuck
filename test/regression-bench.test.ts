@@ -4,7 +4,7 @@ import { test, expect, afterAll } from 'vitest';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { SessionManager, estimateTokens, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { DEFAULT_CUT_AT, bandOf, decideCut, measurableConversationTokens, planningReserve, projectedConversationTokens, type Plan } from '../src/budget';
+import { DEFAULT_CUT_AT, bandOf, decideCut, planningReserve, projectedConversationTokens, type Plan } from '../src/budget';
 import { assertNativeToolRounds } from '../src/protocol';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 
@@ -17,7 +17,7 @@ import { tuck, tuckObservedDraft } from '../src/tuck';
 //
 // Accounting is cut-yield.test.ts's: calibration factor 1 (no receipts, so the factor is its floor of 1) and a fixed `mandatory` for the system
 // prompt and tools (3000 at 32k and 12000 at 128k as there; 6000 at 64k, between the two). `before` and `after` are counted by the trigger's own
-// measure (projectedConversationTokens); the draft is planned with the planner's (measurableConversationTokens), as compaction.ts does.
+// measure (projectedConversationTokens); the draft is planned with the planner's (projectedConversationTokens), as compaction.ts does.
 // `carried` is benchmark/replay/lib.ts's measure: Pi's estimateTokens summed over the projection a cut leaves.
 //
 // test/regression-bench.json holds the metrics. GOLDEN_RECORD=1 rewrites it instead of checking it (the convention of view-golden.test.ts).
@@ -140,10 +140,10 @@ function replay(session: Session, { window, response, mandatory }: Window, refer
 	const failures: string[] = capFailures[name] = [];
 	const manager = SessionManager.inMemory(session.cwd, undefined, session.header ? [session.header] : undefined);
 	const ctx = { sessionManager: manager, cwd: session.cwd, model: { contextWindow: window, maxTokens: response, provider: 'regression', id: 'regression', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const owner = reference ? baselineBudget! : { projectedConversationTokens, measurableConversationTokens };
+	const owner = reference ? baselineBudget! : { projectedConversationTokens, projectedConversationTokens };
 	const compiler = reference ? baseline! : { tuck, tuckObservedDraft };
 	const measure = (messages: never[]) => owner.projectedConversationTokens(messages, ctx);
-	const plannerMeasure = (messages: never[]) => owner.measurableConversationTokens(messages, ctx);
+	const plannerMeasure = (messages: never[]) => owner.projectedConversationTokens(messages, ctx);
 	const room = window - response, band = bandOf(room, DEFAULT_CUT_AT), fits = (tokens: number, limit: number) => tokens < limit;
 	const carried = () => manager.buildSessionProjection().messages.reduce((n, m) => n + estimateTokens(m), 0);
 	let rounds = 0, refusals = 0, low = 0;

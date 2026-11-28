@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import { pathToFileURL } from 'node:url';
 import { SessionManager, type ExtensionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { part3Fixture } from './part3-fixture';
 
@@ -21,14 +21,14 @@ test.skipIf(!enabled)('Part 3: compare a 128k cut and the 3,888-entry stall work
   expect(saved.entries.length + 1).toBe(3888);
   const manager = SessionManager.inMemory(join(tmpdir(), 'synthetic-project'), undefined, [saved.header, ...saved.entries]);
   const ctx = { sessionManager: manager, cwd: join(tmpdir(), 'synthetic-project'), model: { contextWindow: saved.window, maxTokens: 8192, provider: 'probe', id: 'probe', api: 'openai-completions' } } as unknown as ExtensionContext;
-  const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+  const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
   const stall = { manager, ctx, measure, before: measure(manager.buildSessionProjection().messages), reserve: saved.reserve };
   const rows: { entries: number; before: number; v117: number; current: number; ratio: number }[] = [];
   const probe = part3Fixture(240);
   for (const f of [probe, stall]) {
     const run = (module: Pick<typeof baseline, 'tuck' | 'tuckObservedDraft'>) => {
       const start = performance.now();
-      const draft = module.tuckObservedDraft(module.tuck, { branchEntries: f.manager.getBranch(), tokensBefore: f.before }, f.ctx, f.reserve, module === baseline ? messages => baselineBudget.measurableConversationTokens(messages, f.ctx) : f.measure, {}, false);
+      const draft = module.tuckObservedDraft(module.tuck, { branchEntries: f.manager.getBranch(), tokensBefore: f.before }, f.ctx, f.reserve, module === baseline ? messages => baselineBudget.projectedConversationTokens(messages, f.ctx) : f.measure, {}, false);
       const ms = performance.now() - start;
       if (!draft.compaction) throw new Error(draft.unavailable);
       return ms;

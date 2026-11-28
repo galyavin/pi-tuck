@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import { SessionManager, convertToLlm, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { carriedTarget, measurableConversationTokens } from '../src/budget';
+import { carriedTarget, projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { filterOmittedSummary, projectedMessages } from '../src/omissions';
 import { parseRecords, serializeTranscript, splitSummary, type TranscriptRecord } from '../src/tuck/core/transcript';
@@ -57,7 +57,7 @@ test('review 2: an answered image+text turn keeps its text opening among the new
   manager.appendMessage(answer('Answered the image turn.'));
   for (let turn = 0; turn < 6; turn++) { manager.appendMessage({ role: 'user', content: `Answered ${turn}: ` + 'q'.repeat(18000), timestamp: 1 }); manager.appendMessage(answer(`Answer ${turn}.`)); }
   manager.appendMessage({ role: 'user', content: 'Current input.', timestamp: 1 });
-  const ctx = context(manager), measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+  const ctx = context(manager), measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
   const draft = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages) }, ctx, 16384, measure);
   if (!draft.compaction) throw new Error(draft.unavailable);
   manager.appendCompaction(draft.compaction.summary, draft.compaction.firstKeptEntryId, 0, draft.compaction.details, true);
@@ -68,7 +68,7 @@ test('review 3: the whitespace-only current input remains whole after it has bee
   const manager = SessionManager.inMemory('/part3-review'), current = ' \n \t ';
   manager.appendMessage({ role: 'user', content: 'USER0:' + 'x'.repeat(30000), timestamp: 1 }); manager.appendMessage(answer('Answer 0. ' + 'y'.repeat(30000)));
   manager.appendMessage({ role: 'user', content: current, timestamp: 1 }); manager.appendMessage(answer('Working '.repeat(1000)));
-  const ctx = context(manager), measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+  const ctx = context(manager), measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
   const draft = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages) }, ctx, 16384, measure);
   if (!draft.compaction) throw new Error(draft.unavailable);
   manager.appendCompaction(draft.compaction.summary, draft.compaction.firstKeptEntryId, 0, draft.compaction.details, true);

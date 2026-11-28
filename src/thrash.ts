@@ -10,12 +10,6 @@ export const THRASH_WINDOW_REPLIES = 3;
 /** Re-reads per cut at which a session is thrashing. */
 export const THRASH_BAR = 0.5;
 
-/**
- * Whether the branch is thrashing: its cuts drop files the agent then reads again. A re-read is a read with the same path, offset and
- * limit as an earlier read that came before a cut, whose result text is identical to that earlier read's (the file did not change), issued
- * within THRASH_WINDOW_REPLIES replies after the latest cut. The branch thrashes when re-reads per cut reach THRASH_BAR. With no cut, or no
- * such re-read, it never does. Deterministic: it reads only the recorded branch.
- */
 export interface Rereads { cuts: number; rereads: number; tokens: number }
 /** The branch's cuts and the re-reads that followed them (as `thrashing` defines a re-read), with their text in tokens at 4 characters each. */
 export function rereadsAfterCuts(branch: readonly SessionEntry[]): Rereads {
@@ -35,7 +29,7 @@ export function rereadsAfterCuts(branch: readonly SessionEntry[]): Rereads {
 				if (block.type !== "toolCall" || block.name !== "read" || !block.arguments || typeof block.arguments !== "object") continue;
 				const args = block.arguments as Record<string, unknown>, path = extractPath(args);
 				if (!path) continue;
-				pending.set(block.id, { key: JSON.stringify([pathKey(path), args.offset ?? null, args.limit ?? null]), cut: cuts, soon: cuts > 0 && replies <= THRASH_WINDOW_REPLIES });
+				pending.set(block.id, { key: JSON.stringify([pathKey(path), args.offset ?? null, args.limit ?? null]), cut: current, soon: current > 0 && replies <= THRASH_WINDOW_REPLIES });
 			}
 		} else if (message.role === "toolResult") {
 			const read = pending.get(message.toolCallId);

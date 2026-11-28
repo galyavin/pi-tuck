@@ -3,7 +3,7 @@ import { win32 } from 'node:path';
 import { expect, test } from 'vitest';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { keptReadCandidates } from '../src/kept-reads';
 import { projectedMessages } from '../src/omissions';
 import { createRecall } from '../src/recall';
@@ -35,7 +35,7 @@ function fixture(calls: Call[], cwd = '/kept-reads', dialogueCharacters = 0) {
 	}
 	manager.appendMessage({ role: 'user', content: 'Continue the task.', timestamp: 0 });
 	const ctx = { cwd, sessionManager: manager, model: { contextWindow: 131072, maxTokens: 8192 } } as unknown as ExtensionContext;
-	const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 	return { manager, ctx, results, measure };
 }
 function draftOf(s: ReturnType<typeof fixture>, reserve = 8192, compiler: Tuck = tuck) {

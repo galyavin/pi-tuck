@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionManager, type ExtensionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { projectedMessages } from '../src/omissions';
 import { tuck, tuckObservedDraft, tuckRecall } from '../src/tuck';
 import { CLOSING_INSTRUCTION } from '../src/tuck/core/format';
@@ -36,7 +36,7 @@ function session(first: string, calls: { name: string; args: Record<string, unkn
 	return { manager, ctx, dispose: () => rmSync(dir, { recursive: true, force: true }) };
 }
 const draftOf = (s: ReturnType<typeof session>, reserve = 272000 - 120000) => {
-	const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, s.ctx);
+	const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, s.ctx);
 	return tuckObservedDraft(tuck, { branchEntries: s.manager.getBranch(), tokensBefore: measure(s.manager.buildSessionProjection().messages) }, s.ctx, reserve, measure, {}, true);
 };
 const records = (summary: string) => parseRecords(splitSummary(summary)!.body);
@@ -187,7 +187,7 @@ test('A: an initiating prompt removed by a native edit is not quoted, and no lat
 		s.manager.appendContextEdit(s.manager.getBranch().find(e => e.type === 'message' && e.message.role === 'user')!.id, null);
 		// With an empty history view, only the mandatory floor (task contract and ledger) is in the summary.
 		const floorOnly = { ...tuck, compileDialogue: () => ({ text: '', step: 'none' as const, size: 0 }) };
-		const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, s.ctx);
+		const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, s.ctx);
 		const draft = tuckObservedDraft(floorOnly, { branchEntries: s.manager.getBranch(), tokensBefore: measure(s.manager.buildSessionProjection().messages) }, s.ctx, 272000 - 120000, measure, {}, true);
 		if (!draft.compaction) throw new Error(draft.unavailable);
 		expect(draft.compaction.summary).not.toContain('ORIGINAL TASK');

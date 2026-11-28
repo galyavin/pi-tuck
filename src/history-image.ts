@@ -30,7 +30,7 @@ function images(entry: SessionEntry): ImageContent[] {
 	return entry.message.content.filter((block): block is ImageContent => block.type === "image");
 }
 /** Factual locators only; no interpretation of pixels or claim of current truth. */
-export function imageSource(entry: SessionEntry): ImageSource | undefined {
+function imageSource(entry: SessionEntry): ImageSource | undefined {
 	const imageCount = images(entry).length;
 	if (!imageCount || entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "toolResult")) return;
 	if (!entry.id || entry.id.length > MAX_RECALL_ENTRY_ID_CHARACTERS) throw new Error("Recall image source has an invalid or oversized ID");

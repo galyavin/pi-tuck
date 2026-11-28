@@ -2,7 +2,7 @@ import { textOf } from "./tuck/core/content.js";
 import { PendingCut, StartingPrompt, Run, type CutEntry } from "./run.js";
 import { CUT_REPLY_FLOOR, requestReplyFloor, stoppedReplyRoom, carriesPrompt, thinkingOnlyLength, piContextSafetyMargin, loadPiRequestMath } from "./request-capacity.js";
 import { BUILD_ID } from "./build-id.js";
-import { DIAGNOSTIC_BUILD, IncidentRecorder, attachReceipt, permittedEntries, receiptId, findReceiptEntry, type Receipt, type RecorderOptions } from "./diagnostics.js";
+import { IncidentRecorder, attachReceipt, permittedEntries, receiptId, findReceiptEntry, type Receipt, type RecorderOptions } from "./diagnostics.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -12,14 +12,13 @@ import { isDeepStrictEqual } from "node:util";
 import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
 import { projectedMessages } from "./omissions.js";
 import { applyClips, clipBudgets, clipFor, type Clip } from "./clip.js";
-import { DEFAULT_CUT_AT, TRIGGER_MARGIN_FRACTION, bandOf, chooseCut, conversationTokens, gateCut, incomingEventTokens, incomingTokens, measurableConversationTokens, planningReserve, projectedConversationTokens, systemPart, validCutAt,
+import { DEFAULT_CUT_AT, TRIGGER_MARGIN_FRACTION, bandOf, chooseCut, conversationTokens, gateCut, incomingEventTokens, incomingTokens, planningReserve, projectedConversationTokens, systemPart, validCutAt,
     type AgentMessage, type Decision, type Messages, type Plan, type Target } from "./budget.js";
 import { getCurrentSystemMessage, isContextOverflow, normalizeContext, type ImageContent, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { calculateContextTokens, convertToLlm, estimateTokens, getAgentDir, shouldCompact, SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry, type SessionBoundaryDraft, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import type { RecallPolicy } from "./recall.js";
-import { MAX_RECALL_CHARACTERS, MAX_RECALL_ENTRY_ID_CHARACTERS, MAX_RECALL_QUERY_CHARACTERS } from "./recall.js";
+import { MAX_RECALL_CHARACTERS, MAX_RECALL_ENTRY_ID_CHARACTERS, MAX_RECALL_QUERY_CHARACTERS, type RecallPolicy } from "./recall.js";
 
 import { tuck, tuckDraft, tuckObservedDraft, tuckRecall } from "./tuck.js";
 import { thrashing } from "./thrash.js";
@@ -65,7 +64,6 @@ export const refusalNotice = (message: string, factor: number): string =>
 export const overflowNotice = (contextWindow: number, bound: number, learned: boolean): string =>
     `pi-tuck: the provider refused this request for context overflow. Using the configured ${contextWindow}-token window as the input limit gives a planning factor of ${bound.toFixed(2)}x.` +
     (learned ? " pi-tuck added this estimate to its calibration." : " This exceeds the calibration ceiling, so the factor is unchanged.");
-/** Appended to the operator notices at the failure points pi-tuck detects (refusals, length stops), so a report can carry a record. */
 /** The notice for a thinking-only reply that used the model's whole configured maxTokens. */
 export const capStopNotice = (model: string, maxTokens: number, file: string) =>
     `pi-tuck: ${model} used its whole reply cap (maxTokens ${maxTokens.toLocaleString("en-US")}) while still thinking, before any answer or tool call. ` +
@@ -74,7 +72,7 @@ export const capStopNotice = (model: string, maxTokens: number, file: string) =>
 /** The follow-up turn sent after a reply that spent its whole output on thinking, with no text or tool call. */
 export const ACT_NOW = "Your last reply used the whole output budget on thinking. Act now: make the next tool call or give the answer, with brief reasoning.";
 /** At most this many act-now turns in a row; after that a stall gets the cap-stop notice until a reply finishes (stop or toolUse). */
-export const ACT_NOW_LIMIT = 2;
+const ACT_NOW_LIMIT = 2;
 /** Act-now turns on the branch since its last finished reply (stopReason "stop" or "toolUse"). Read from the log, so a restart, /tree
  * or fork keeps the count; a length stop with content (a cut-off tool call) does not reset it. Operator messages do not reset it. */
 export function actNowsInARow(branch: readonly SessionEntry[]): number {
@@ -204,10 +202,6 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const piClamp = piMath?.clampMaxTokensToContext;
     const cutAt = options.cutAt ?? DEFAULT_CUT_AT;
     if (!validCutAt(cutAt)) throw new Error("Invalid cut point: cutAt must be a number above 0 and at most 1");
-    const hostAccess = () => {
-        if (!active()) throw new Error("Compaction host is inactive");
-        options.assertAccess?.();
-    };
     const view = (ctx: ExtensionContext, threshold = false) => (threshold && run?.expired ? liveCut : run?.cut ?? liveCut).view(ctx);
     const liveCut = new PendingCut();
     const recorder = new IncidentRecorder(options.diagnostics);
@@ -223,7 +217,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         proposalId = receiptId(attached);
         if (recorder.enabled) { try {
             const filtered = permittedEntries(ctx.sessionManager.getEntries(), options.recallPolicy);
-            recorder.capture("replay-input", "reconstruction-from-existing-native-history", { build: DIAGNOSTIC_BUILD, receiptId: proposalId, entries: filtered.entries, branchEntryIds: ctx.sessionManager.getBranch().map(e => e.id), header: ctx.sessionManager.getHeader(), contextWindow: ctx.model?.contextWindow, reserve, tokensBefore, retainCurrentInput, operatorManual, previousSummary }, filtered.partial || Boolean(options.recallPolicy?.readAttemptMarker));
+            recorder.capture("replay-input", "reconstruction-from-existing-native-history", { build: BUILD_ID, receiptId: proposalId, entries: filtered.entries, branchEntryIds: ctx.sessionManager.getBranch().map(e => e.id), header: ctx.sessionManager.getHeader(), contextWindow: ctx.model?.contextWindow, reserve, tokensBefore, retainCurrentInput, operatorManual, previousSummary }, filtered.partial || Boolean(options.recallPolicy?.readAttemptMarker));
             recorder.capture("proposal", "selected-draft-not-saved", attached);
         } catch { recorder.stop("capture-failed-gap"); } }
         return attached;
@@ -442,7 +436,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // The planner counts with the same function, except that it does not fail on a summary in another format: a cut can replace one
     // (an operator's /compact repairs a session whose saved summary is foreign). Identical to the strict one for this compactor's summaries.
     const plannerMeasureFor = (ctx: ExtensionContext) => Object.assign(
-        (messages: Messages) => measurableConversationTokens(applyClips(messages, clips()), ctx, options.recallPolicy),
+        (messages: Messages) => projectedConversationTokens(applyClips(messages, clips()), ctx, options.recallPolicy),
         { messageTokens: (message: Messages[number]) => conversationTokens(applyClips([message], clips())) });
     const hostMessages = (ctx: ExtensionContext) => options.hostMessages?.(ctx) ?? [];
     const toolShapes = (names: Iterable<string>) => {
@@ -553,7 +547,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 
 	const access = () => {
 		if (failure()) throw failure();
-		hostAccess();
+		if (!active()) throw new Error("Compaction host is inactive");
+		options.assertAccess?.();
 	};
     pi.on("input", async (event, ctx) => {
         if (!ctx.isIdle() || run?.phase === "starting") return; // steering joins the existing run
@@ -1171,7 +1166,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     // A late cut prices everything outside the saved conversation from this request itself. Its pending view is carried now and saved by
     // atBoundary, just like a prompt cut; the existing final checks still decide admission on the rebuilt request.
-    const guardCut = (messages: Messages, tokens: number, system: number, ctx: ExtensionContext): { messages: Messages; native?: boolean } => {
+    const guardCut = (messages: Messages, tokens: number, ctx: ExtensionContext): { messages: Messages; native?: boolean } => {
         const saved = ctx.sessionManager.buildSessionProjection().messages, source = projectContext(saved, ctx);
         const before = conversationTokens(source), mandatory = tokens - before;
         const { response, room, hardLine } = limits(ctx), band = decisionBand(ctx, room);
@@ -1257,7 +1252,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
                 try { if (!boundarySaved(ctx)) throw new Error("Boundary receipt absent from the session file"); }
                 catch { return void fail(new CommitFault("Native tool-loop boundary cut was not saved in the session file"), ctx); }
             }
-            if (run) { run.pendingBoundaryReceipts = []; }
+            run.pendingBoundaryReceipts = [];
         }
         // Pi commits these entries before the run settles.
         try {
@@ -1292,7 +1287,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const wouldRefuse = !fits(tokens, hardLine, ctx) || !options.requestReserve && corrected(tokens, ctx) > room &&
                 piClamp && !requestClamp(messages, ctx).leavesFloor;
             if (wouldRefuse && run?.phase === "admitted" && !view(ctx).pending && settingsFor().getCompactionSettings(ctx.model).enabled) {
-                const cut = guardCut(messages, tokens, system, ctx);
+                const cut = guardCut(messages, tokens, ctx);
                 messages = cut.messages;
                 native = Boolean(cut.native);
                 system = requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), messages, ctx.getSystemPrompt());

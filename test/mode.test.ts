@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { BAND, HOST, ROOM, harness, receiptOf, scenario } from './budget-fixture';
-import { conversationTokens, measurableConversationTokens, planningReserve, projectedConversationTokens } from '../src/budget';
+import { conversationTokens, planningReserve, projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft, type DraftMode, type Tuck } from '../src/tuck';
 import { CLOSING_INSTRUCTION } from '../src/tuck/core/format';
 import { parseRecords, splitSummary } from '../src/tuck/core/transcript';
@@ -37,7 +37,7 @@ function session(rounds = 12) {
 test('the existing native-tail offer respects the room before the shared tail amount is applied', () => {
 	const s = session();
 	try {
-		const measure = (messages: Parameters<typeof conversationTokens>[0]) => measurableConversationTokens(messages, s.ctx);
+		const measure = (messages: Parameters<typeof conversationTokens>[0]) => projectedConversationTokens(messages, s.ctx);
 		let limit: number | undefined;
 		const observing: Tuck = { ...tuck, applyTailBudget: (entries, cut, options) => {
 			limit = options.maxTokens;
@@ -57,7 +57,7 @@ test('the existing native-tail offer respects the room before the shared tail am
 test('one compiler call fills the cut; result-form metadata only changes diagnostics', () => {
 	const s = session();
 	try {
-		const measure = (messages: Parameters<typeof conversationTokens>[0]) => measurableConversationTokens(messages, s.ctx);
+		const measure = (messages: Parameters<typeof conversationTokens>[0]) => projectedConversationTokens(messages, s.ctx);
 		const offers = [];
 		for (const [step, mode] of [['whole', 'dialogue'], ['ranked', 'shrunk']] as const) {
 			let calls = 0;
@@ -83,7 +83,7 @@ test('the planner counts the draft with the supplied measure: the same function 
 	try {
 		const calls: number[] = [];
 		// A measure that is not Pi's raw estimate: the converted conversation plus a constant. The draft must report exactly it.
-		const measure = (messages: Parameters<typeof conversationTokens>[0]) => { const n = measurableConversationTokens(messages, s.ctx) + 1000; calls.push(n); return n; };
+		const measure = (messages: Parameters<typeof conversationTokens>[0]) => { const n = projectedConversationTokens(messages, s.ctx) + 1000; calls.push(n); return n; };
 		const before = measure(s.manager.buildSessionProjection().messages);
 		const draft = tuckObservedDraft(tuck, { branchEntries: s.manager.getBranch(), tokensBefore: before }, s.ctx, 272000 - 120000, measure, {}, true);
 		if (!draft.compaction) throw new Error(draft.unavailable);

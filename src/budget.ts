@@ -1,6 +1,6 @@
 import { getCurrentSystemMessage, type ImageContent } from "@earendil-works/pi-ai";
 import { convertToLlm, estimateTokens, type BeforeAgentStartEvent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { measurableMessages, projectedMessages } from "./omissions.js";
+import { projectedMessages } from "./omissions.js";
 import type { RecallPolicy } from "./recall.js";
 import { isDiscardedResponse } from "./protocol.js";
 import { MAX_TAIL_TOKENS } from "./tuck/cut.js";
@@ -92,9 +92,6 @@ export const requestTokens = (messages: Messages, systemPrompt: string): number 
 /** The saved conversation as the model receives it from this compactor, counted after Pi's conversion. This is the planner's measure too. */
 export const projectedConversationTokens = (messages: Messages, ctx: ExtensionContext, policy?: RecallPolicy): number =>
 	conversationTokens(projectedMessages(messages, ctx, policy));
-/** As `projectedConversationTokens`, but a summary that is not in this compactor's format is counted as it is instead of failing: what the planner measures with, so that a cut can replace one. */
-export const measurableConversationTokens = (messages: Messages, ctx: ExtensionContext, policy?: RecallPolicy): number =>
-	conversationTokens(measurableMessages(messages, ctx, policy));
 /** Raw reserve for the cut planner: the window less the raw tokens that fit the target room, plus the input no cut can remove. */
 export const planningReserve = (window: number, targetRoom: number, factor: number, mandatory: number): number =>
 	window - Math.floor(targetRoom / factor) + mandatory;

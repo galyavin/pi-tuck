@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { CLOSING_INSTRUCTION, DIALOGUE_SUFFIX, WORKING_FILES_INSTRUCTION } from '../src/tuck/core/format';
 import { parseRecords, splitSummary } from '../src/tuck/core/transcript';
@@ -35,7 +35,7 @@ function fixture(reads: Read[], files: Record<string, string>, window = 131072) 
 	}
 	manager.appendMessage({ role: 'user', content: 'Continue the task.', timestamp: 0 });
 	const ctx = { cwd, sessionManager: manager, model: { contextWindow: window, maxTokens: 8192 } } as unknown as ExtensionContext;
-	const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 	return { cwd, manager, ctx, measure };
 }
 function draftOf(s: ReturnType<typeof fixture>, reserve = 8192) {

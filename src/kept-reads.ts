@@ -54,7 +54,7 @@ export function keptReadCandidates(entries: readonly (SessionEntry | SessionHead
 }
 
 /** At most this many outputs, newest first, holding at most this much output text in all; the rest is cut with a pointer. */
-export const MAX_PROMPT_OUTPUTS = 4, MAX_PROMPT_OUTPUT_CHARACTERS = 8000;
+const MAX_PROMPT_OUTPUTS = 4, MAX_PROMPT_OUTPUT_CHARACTERS = 8000;
 const words = (text: string) => text.replace(/\s+/gu, " ").trim();
 /** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
  * first. A message-driven agent receives its tasks this way, as tool results, so these stay whole while older observations go. */

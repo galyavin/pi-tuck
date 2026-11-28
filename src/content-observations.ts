@@ -6,13 +6,13 @@ import { readableContentParts } from "./tuck/core/readable-content";
 import type { TranscriptRecord } from "./tuck/core/transcript";
 import { MAX_RECALL_CHARACTERS } from "./recall";
 
-export const MAX_OUTPUT_TAIL_LINES = 3;
-export const MAX_OUTPUT_TAIL_CHARACTERS = 200;
-export const MAX_DEFINITION_LINES = 40;
-export const MAX_DEFINITION_CHARACTERS = 800;
+const MAX_OUTPUT_TAIL_LINES = 3;
+const MAX_OUTPUT_TAIL_CHARACTERS = 200;
+const MAX_DEFINITION_LINES = 40;
+const MAX_DEFINITION_CHARACTERS = 800;
 
 /** Mechanical line matches only; no language detection or inferred symbols. */
-export const DEFINITION_PATTERNS: readonly RegExp[] = [
+const DEFINITION_PATTERNS: readonly RegExp[] = [
   /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:func|def|function)\b/u,
   /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:type|struct|interface|class)\b/u,
   /^\s*export\s+(?:const|let)\b/u,

@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { BAND, HOST, scenario } from './budget-fixture';
 
@@ -23,7 +23,7 @@ function summaryOnly(cwd: string) {
 		manager.appendMessage(reply([{ type: 'text', text: `Done with task ${task}: ${words(60, task + 50)}` }], 'stop', clock += 1000));
 	}
 	const ctx = { sessionManager: manager, cwd, model: { contextWindow: 32768, maxTokens: 16384, provider: 'p', id: 'p', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const measure = (messages: never[]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: never[]) => projectedConversationTokens(messages, ctx);
 	const draft = (reserve: number, reRenderSummary?: boolean) => tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages as never),
 		previousSummary: manager.buildSessionProjection().messages.find(m => m.role === 'compactionSummary')?.summary, newPrompt: true, reRenderSummary }, ctx, reserve, measure as never, {}, false);
 	// The first cut, at a generous allowance, saved as a cut that keeps nothing.

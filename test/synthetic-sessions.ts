@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens } from '../src/budget';
+import { projectedConversationTokens } from '../src/budget';
 import { tuck, tuckObservedDraft, type DraftMode } from '../src/tuck';
 
 // Seeded coding sessions that grow past the window, each cut drafted the way the tool-loop trigger drafts it and appended to the
@@ -32,7 +32,7 @@ export function run(shape: Shape, { window, reserve, turns, stopAfterCuts = 0, s
 	const stamp = () => (clock += 1000);
 	const manager = SessionManager.inMemory(join(tmpdir(), 'synthetic-project'));
 	const ctx = { sessionManager: manager, cwd: join(tmpdir(), 'synthetic-project'), model: { contextWindow: window, maxTokens: 8192, provider: 'probe', id: 'probe', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const measure = (messages: Parameters<typeof measurableConversationTokens>[0]) => measurableConversationTokens(messages, ctx);
+	const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
 	const user = (text: string) => manager.appendMessage({ role: 'user', content: text, timestamp: stamp() });
 	const result = (id: string, name: string, text: string, isError = false) =>
 		manager.appendMessage({ role: 'toolResult', toolCallId: id, toolName: name, content: [{ type: 'text', text }], isError, timestamp: stamp() });

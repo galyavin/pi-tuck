@@ -96,11 +96,11 @@ test('unknown private index/setup-era custom entries are ignored by load, projec
   for (const id of ids) expect(tuckRecall(tuck, entries, branch, { entryId: id })).toHaveProperty('status', 'not_found');
   const clean = SessionManager.inMemory(dir, undefined, [reopened.getHeader()!, ...entries.filter(e => !ids.includes(e.id))]);
   const { tuckObservedDraft } = await import('../src/tuck');
-  const { measurableConversationTokens } = await import('../src/budget');
+  const { projectedConversationTokens } = await import('../src/budget');
   const summary = (m: SessionManager) => {
    const context = { ...ctx, sessionManager: m, model: { contextWindow: 272000 } } as unknown as ExtensionToolContext;
    return tuckObservedDraft(tuck, { branchEntries: m.getBranch(), tokensBefore: 50000 }, context, 32768,
-    messages => measurableConversationTokens(messages, context));
+    messages => projectedConversationTokens(messages, context));
   };
   const withReceipts = summary(reopened), withoutReceipts = summary(clean);
   expect(withReceipts.compaction).toBeDefined();

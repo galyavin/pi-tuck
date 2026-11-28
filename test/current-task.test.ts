@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { measurableConversationTokens, planningReserve } from '../src/budget';
+import { projectedConversationTokens, planningReserve } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 
 // A session that runs task after task: each task opens with a long user turn and goes on in short step turns. Once the history is long enough that
@@ -24,7 +24,7 @@ function draft(tasks: number, taskChars: number, window: number, room: number) {
 		for (let s = 2; s <= 6; s++) { call(2000); m.appendMessage(reply([{ type: 'text', text: words(`report${t}-${s}`, 1500) }]) as never); m.appendMessage({ role: 'user', content: `STEP ${s}: go on ${t}`, timestamp: 1 } as never); }
 		for (let k = 0; k < 6; k++) call(3000);
 	}
-	const measure = (x: never) => measurableConversationTokens(x, ctx);
+	const measure = (x: never) => projectedConversationTokens(x, ctx);
 	const before = measure(m.buildSessionProjection().messages as never);
 	const result = tuckObservedDraft(tuck, { branchEntries: m.getBranch(), tokensBefore: before }, ctx, planningReserve(window, room, 1, 3000), measure as never, {}, true);
 	rmSync(dir, { recursive: true, force: true });

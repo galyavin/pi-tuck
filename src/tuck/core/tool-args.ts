@@ -1,4 +1,4 @@
-export const PATH_KEYS = ["path", "file_path", "filePath", "file"] as const;
+const PATH_KEYS = ["path", "file_path", "filePath", "file"] as const;
 
 export const extractPath = (args: Record<string, unknown>): string | null => {
   for (const key of PATH_KEYS) {

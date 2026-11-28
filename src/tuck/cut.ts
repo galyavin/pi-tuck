@@ -48,7 +48,6 @@ export type OwnCutResult =
       selectedIds: string[];
       firstKeptEntryId: string;
       compactAll: boolean;
-      keptUserTurns: number;
       keepFallbackToCompactAll: boolean;
       budgetCut?: BudgetCutKind;
     }
@@ -87,7 +86,6 @@ export function buildOwnCut(branchEntries: any[], keepUserTurns = 1): OwnCutResu
     selectedIds: liveMessages.map((e) => e.entry.id),
     firstKeptEntryId: "",
     compactAll: true,
-    keptUserTurns: 0,
     keepFallbackToCompactAll,
   });
 
@@ -111,7 +109,6 @@ export function buildOwnCut(branchEntries: any[], keepUserTurns = 1): OwnCutResu
     selectedIds: liveMessages.slice(0, cutIdx).map((e) => e.entry.id),
     firstKeptEntryId: liveMessages[cutIdx].entry.id,
     compactAll: false,
-    keptUserTurns: userIndices.length - targetUserIdx,
     keepFallbackToCompactAll: false,
   };
 }
@@ -168,7 +165,6 @@ export const applyTailBudget = (
     selectedIds: live.slice(0, idx).map((m) => m.entry.id),
     firstKeptEntryId: live[idx].entry.id,
     compactAll: false,
-    keptUserTurns: live.slice(idx).filter((m) => m.message.role === "user").length,
     keepFallbackToCompactAll: false,
     budgetCut,
   });
