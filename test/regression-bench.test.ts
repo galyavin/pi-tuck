@@ -140,7 +140,7 @@ function replay(session: Session, { window, response, mandatory }: Window, refer
 	const failures: string[] = capFailures[name] = [];
 	const manager = SessionManager.inMemory(session.cwd, undefined, session.header ? [session.header] : undefined);
 	const ctx = { sessionManager: manager, cwd: session.cwd, model: { contextWindow: window, maxTokens: response, provider: 'regression', id: 'regression', api: 'openai-completions' } } as unknown as ExtensionContext;
-	const owner = reference ? baselineBudget! : { projectedConversationTokens, projectedConversationTokens };
+	const owner = reference ? baselineBudget! : { projectedConversationTokens };
 	const compiler = reference ? baseline! : { tuck, tuckObservedDraft };
 	const measure = (messages: never[]) => owner.projectedConversationTokens(messages, ctx);
 	const plannerMeasure = (messages: never[]) => owner.projectedConversationTokens(messages, ctx);

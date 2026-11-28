@@ -3,7 +3,7 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [1.10.4]
+## [1.10.5]
 
 ### Fixed
 
@@ -14,6 +14,10 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
   ordinary trim gives the room.
 - Smallest summary: it now carries the outputs of commands a prompt told the agent to run (within the 8,000-character cap), and its
   closing words no longer point to "actions and files listed above", since it keeps none.
+
+## [1.10.4]
+
+Not published: its release check failed on a test-only type error. Its fixes ship in 1.10.5.
 
 ## [1.10.3]
 
