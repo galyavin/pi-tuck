@@ -188,3 +188,23 @@ test('act-now: none when the operator queued input during the stalled reply', as
   expect(h.faults).toEqual([]);
  } finally { await h.cleanup(); }
 });
+
+// Ramsey line 1353 (1.10.3): a thinking-only stop that Pi's own clamp cut short (its margin grows with the input) while pi-tuck's estimate was
+// under the room. The retry's cut must be an ordinary planned cut that keeps the action list and gives the full reply cap, not the deepest floor.
+test('a retry after a clamp-squeezed thinking stop plans an ordinary cut, not the deepest floor', async () => {
+ const h = await harness({ at: 'prompt', complete: 44_000, host: 200, systemTokens: 2_000, history: 40_000, cycleSize: 2_000,
+  limits: { contextWindow: 65_536, maxTokens: 16_384 }, reserveTokens: 16_384, keepRecent: 8_000,
+  thinkingOnlyLength: n => n === 1, piRequestPath: true, compaction: { requestReserve: undefined } });
+ try {
+  await h.run();
+  expect(h.faults).toEqual([]);
+  expect(h.state.answers[0]!.usage.output).toBeLessThan(16_384);
+  const retry = h.manager.getBranch().find(entry => entry.type === 'custom' && entry.customType === 'pi-tuck-capacity' &&
+   (entry.data as { kind?: string })?.kind === 'retry');
+  expect(retry?.type === 'custom' && retry.data).toMatchObject({ cut: true, piCap: 16_384 });
+  const cut = h.compactions().at(-1)!;
+  expect((cut.details as { deepest?: boolean }).deepest).toBeUndefined();
+  expect(cut.summary).toContain('effect');
+  expect(h.state.requestOptions[1]!.baseMaxTokens).toBe(16_384);
+ } finally { await h.cleanup(); }
+});

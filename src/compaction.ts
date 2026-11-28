@@ -1055,6 +1055,36 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         markBoundary(entries);
         return { entries, continue: false };
     };
+    // A retry's cut is an ordinary planned cut (summary with the action and file lists and kept results), shrunk until Pi's own clamp gives
+    // the raised reply room, at most three times. Only when no such plan exists does the retry fall back to the deepest floor.
+    const retryDecision = (ctx: ExtensionContext, asIs: Messages, host: Messages, pending: Messages): Extract<Decision<CutPlan>, { kind: "cut" }> | undefined => {
+        const saved = ctx.sessionManager.buildSessionProjection().messages, before = conversationTokens(projectContext(saved, ctx));
+        const mandatory = requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), asIs, ctx.getSystemPrompt()) + conversationTokens(host) + conversationTokens(pending);
+        const previousSummary = saved.find(message => message.role === "compactionSummary")?.summary;
+        const { response, room } = limits(ctx), want = response - piMargin, band = decisionBand(ctx, room);
+        let target = room;
+        for (let attempt = 0; attempt < 4 && fits(mandatory, target, ctx); attempt++) {
+            const targetBand = target === room ? band : target;
+            const decision = chooseCut<CutPlan>({ before, mandatory, room: target, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), opportunistic: false,
+                unreduced: "Length-retry compaction did not reduce context within the estimated request budget",
+                plan: (kind): Plan<CutPlan> => {
+                    const reserve = planReserve(kind, target, targetBand, mandatory, ctx);
+                    const draft = tuckObservedDraft(tuck, { keepRecentTokens: settingsFor().getCompactionSettings(ctx.model).keepRecentTokens, branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before, previousSummary,
+                        protectedPromptEntryId: protectedPrompt(ctx) }, ctx, reserve, plannerMeasureFor(ctx), options.recallPolicy, true);
+                    if (!draft.compaction) return { draft: false, capacityRejected: Boolean(draft.capacityRejected), reason: draft.unavailable };
+                    const kept = plannedView(ctx, { type: "compaction", ...draft.compaction, tokensBefore: before }).session.buildSessionProjection().messages;
+                    assertNativeToolRounds(kept);
+                    return { draft: true, after: measureFor(ctx)(kept), compaction: draft.compaction, reserve, messages: kept };
+                },
+            });
+            if (decision.kind !== "cut") return undefined;
+            const check = requestClamp(projectedRequest(decision.plan.messages, ctx, host, pending, ctx.getSystemPrompt(), pi.getActiveTools(), true), ctx);
+            if (check.cap === undefined) return undefined;
+            if (check.leavesFloor && check.cap >= want) return decision;
+            target = Math.floor(target * (check.estimate - (want - check.cap)) / check.estimate);
+        }
+        return undefined;
+    };
     const retryLength = (event: TurnEndEvent, ctx: ExtensionContext) => {
         // Exhausting the full per-request allowance is not evidence that input is too large.
         // Preserve the unfinished response; provider-native continuation owns this case.
@@ -1075,7 +1105,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const asIs = projectedRequest(preview.buildSessionProjection().messages, view, hostInput, event.context.pendingMessages, ctx.getSystemPrompt(), pi.getActiveTools(), false);
         const asIsCheck = requestClamp(asIs, view);
         const previousClips = new Map(clips());
-        const decision = deepestDecision(view, false, true);
+        const decision = retryDecision(view, asIs, hostInput, event.context.pendingMessages) ?? deepestDecision(view, false, true);
         const cut = decision.kind === "cut" ? {
             ...decision,
             messages: projectedRequest(decision.plan.messages, view, hostInput, event.context.pendingMessages, ctx.getSystemPrompt(), pi.getActiveTools(), true),

@@ -3,6 +3,16 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.4]
+
+### Fixed
+
+- Thinking-only retry: when a reply is cut short by Pi's own reply limit while it is still thinking, the retry now plans an ordinary trim.
+  That trim keeps the action and file lists and the kept results, including prompt-named command outputs, and is made as small as Pi's
+  limit allows to give the full reply room. It used to go straight to the smallest possible summary (prompts cut to 80 characters, no
+  actions or files), so the agent continued with almost no memory of its work. The smallest summary is now only the fallback when no
+  ordinary trim gives the room.
+
 ## [1.10.3]
 
 ### Fixed
