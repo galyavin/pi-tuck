@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyPatch, checkModel, editText, findings, serverModel, stripComments, CONFIG_CHECK_ENTRY } from '../src/config-check';
+import { applyPatch, checkModel, editText, findings, serverModel, stripComments, CONFIG_CHECK_ENTRY, serverEfforts } from '../src/config-check';
 import { statusText } from '../src/status';
 
 // Real /v1/models replies: mac-studio recorded 2026-11-20 (only the model entry was logged; the list wrapper is added) and 2026-11-26
@@ -106,6 +106,8 @@ test('without a UI: the findings go to the session and /tuck, nothing to stdout 
 	expect(s.entries).toEqual([{ customType: CONFIG_CHECK_ENTRY, data: { model: 'mac-studio/main', outcome: 'not asked (no UI)',
 		lines: ['Server allows 272k, config says 131k. Use 272k.', 'Server thinking levels: high, xhigh; config enables: xhigh. Match the server.'] } }]);
 	expect(readFileSync(path, 'utf8')).toBe(before);
+	// The act-now request reads the listed efforts (1.11.0).
+	expect(serverEfforts.get('mac-studio/main')).toEqual(['high', 'xhigh']);
 	const status = statusText({ version: '1.6.0', active: true, branch: s.entries.map(e => ({ type: 'custom', ...e })), cutAt: undefined });
 	expect(status).toContain('models.json check for mac-studio/main (not asked (no UI)):\n  Server allows 272k, config says 131k. Use 272k.\n  Server thinking levels');
 });

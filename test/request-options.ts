@@ -27,5 +27,5 @@ export async function providerRequest(model: Model<Api>, context: TranscriptCont
  if (!field) throw new Error('Pi request has no output cap');
  return { api, field, maxTokens: payload[field] as number, baseMaxTokens: base.maxTokens!,
   requestedMaxTokens: options?.maxTokens ?? model.maxTokens, contextTokens: estimateContextTokens(context).tokens,
-  thinkingBudget: payload.thinking_budget ?? payload.reasoning_budget ?? payload.reasoning };
+  thinkingBudget: payload.thinking_budget ?? payload.reasoning_budget ?? payload.reasoning, payload };
 }

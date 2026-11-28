@@ -15,6 +15,12 @@ type Map = Partial<Record<string, string | null>>;
 
 /** What the server says about one model. Window from the first of these it reports; never n_ctx_train (the training length). */
 export interface ServerModel { window?: number; efforts?: string[] }
+/** Server efforts from low to high, for the names pi-tuck can rank; "none" and "off" turn thinking off and are never picked. */
+const EFFORT_RANK = ["xlow", "minimal", "low", "medium", "xmedium", "high", "xhigh", "max"];
+/** The lowest ranked effort a server lists, or undefined. */
+export const lowestEffort = (efforts: readonly string[] | undefined) => EFFORT_RANK.find(e => efforts?.includes(e));
+/** The efforts each provider/model's server listed at this process's check; the act-now request reads them. */
+export const serverEfforts = new Map<string, string[]>();
 export function serverModel(body: unknown, id: string): ServerModel | undefined {
 	const data = (body as { data?: unknown } | null)?.data;
 	const entry = Array.isArray(data) ? data.find(m => (m as { id?: unknown } | null)?.id === id) as Record<string, unknown> | undefined : undefined;
@@ -130,7 +136,9 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		if (!response.ok) return;
 		const server = serverModel(await response.json(), model.id);
 		if (!server) return;
-		const ref = `${model.provider}/${model.id}`, no = declined(settingsPath)[ref] ?? {};
+		const ref = `${model.provider}/${model.id}`;
+		if (server.efforts) serverEfforts.set(ref, server.efforts);
+		const no = declined(settingsPath)[ref] ?? {};
 		const open = findings(model as never, server).filter(f => no[f.kind] !== f.server);
 		if (!open.length) return;
 		const lines = open.map(f => f.question.replace(/\?$/, "."));

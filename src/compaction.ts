@@ -2,6 +2,7 @@ import { textOf } from "./tuck/core/content.js";
 import { PendingCut, StartingPrompt, Run, type CutEntry } from "./run.js";
 import { CUT_REPLY_FLOOR, requestReplyFloor, stoppedReplyRoom, carriesPrompt, thinkingOnlyLength, piContextSafetyMargin, loadPiRequestMath } from "./request-capacity.js";
 import { BUILD_ID } from "./build-id.js";
+import { lowestEffort, serverEfforts } from "./config-check.js";
 import { IncidentRecorder, attachReceipt, permittedEntries, receiptId, findReceiptEntry, type Receipt, type RecorderOptions } from "./diagnostics.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -71,6 +72,31 @@ export const capStopNotice = (model: string, maxTokens: number, file: string) =>
     "The unfinished response is saved in the session.";
 /** The follow-up turn sent after a reply that spent its whole output on thinking, with no text or tool call. */
 export const ACT_NOW = "Your last reply used the whole output budget on thinking. Act now: make the next tool call or give the answer, with brief reasoning.";
+/** The act-now request's reply cap: above the largest real reply seen on mac-studio (18.6k tokens in 476 replies), well under the 32k-65k caps
+ * a thinking runaway fills. */
+export const ACT_NOW_MAX_TOKENS = 20_480;
+/** The act-now request, rewritten (Chat Completions payloads only): the lowest effort the server lists, top level (where vLLM-style servers
+ * read it) and in chat_template_kwargs if Pi sent one there, and an output cap of at most ACT_NOW_MAX_TOKENS. Undefined for any other request. */
+export function actNowPayload(payload: unknown, effort: string | undefined): { payload: Record<string, unknown>; cap?: number } | undefined {
+    const body = payload as Record<string, unknown> | null;
+    const messages = body?.messages;
+    if (!Array.isArray(messages)) return undefined;
+    const last = messages.at(-1) as { role?: unknown; content?: unknown } | undefined;
+    const text = typeof last?.content === "string" ? last.content
+        : Array.isArray(last?.content) ? last.content.map(part => (part as { type?: unknown; text?: unknown })?.type === "text" ? String((part as { text: unknown }).text) : "").join("") : undefined;
+    if (last?.role !== "user" || text !== ACT_NOW) return undefined;
+    const out: Record<string, unknown> = { ...body };
+    let cap: number | undefined;
+    for (const field of ["max_tokens", "max_completion_tokens"]) {
+        if (typeof out[field] === "number") cap = out[field] = Math.min(out[field] as number, ACT_NOW_MAX_TOKENS);
+    }
+    if (effort) {
+        out.reasoning_effort = effort;
+        const kwargs = out.chat_template_kwargs as Record<string, unknown> | undefined;
+        if (kwargs && typeof kwargs === "object" && "reasoning_effort" in kwargs) out.chat_template_kwargs = { ...kwargs, reasoning_effort: effort };
+    }
+    return { payload: out, cap };
+}
 /** At most this many act-now turns in a row; after that a stall gets the cap-stop notice until a reply finishes (stop or toolUse). */
 const ACT_NOW_LIMIT = 2;
 /** Act-now turns on the branch since its last finished reply (stopReason "stop" or "toolUse"). Read from the log, so a restart, /tree
@@ -330,6 +356,15 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const rearmLengthRetry = (ctx: ExtensionContext) => {
         if (ctx.model && `${ctx.model.provider}/${ctx.model.id}` !== options.continuationModel) run?.rearmLengthRetry();
     };
+    // The act-now request asks for a short act, so it goes out at the server's lowest effort with a smaller cap. The cap sent is kept: a stop
+    // at it is a full-cap stop, not a squeezed one.
+    let actNowCap: number | undefined;
+    pi.on("before_provider_request", (event, ctx) => {
+        const model = ctx.model;
+        const rewritten = model?.api === "openai-completions" ? actNowPayload(event.payload, lowestEffort(serverEfforts.get(`${model.provider}/${model.id}`))) : undefined;
+        actNowCap = rewritten?.cap;
+        return rewritten?.payload;
+    });
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
     pi.on("message_start", (event, ctx) => { if (event.message.role === "user" && textOf(event.message.content) !== ACT_NOW) rearmLengthRetry(ctx); });
     pi.on("message_end", (event, ctx) => {
@@ -1091,7 +1126,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         // Native Pi does not compact-and-retry output that reached the catalogue cap.
         if (event.message.role !== "assistant" || !ctx.model) return;
         const stoppedOutput = event.message.usage?.output;
-        if (stoppedOutput >= ctx.model.maxTokens) {
+        if (stoppedOutput >= (actNowCap ?? ctx.model.maxTokens)) {
             return { entries: event.entries, continue: false };
         }
         // Pi's supported boundary drafts commit before finishTurn honors `continue`. Omitting the selected failed response also prevents

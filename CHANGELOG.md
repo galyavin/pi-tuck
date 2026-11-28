@@ -3,6 +3,16 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.0]
+
+### Changed
+
+- Act-now turn: on a Chat Completions model, the request that asks the model to act after a thinking-only stop now goes out at the lowest
+  thinking effort the server lists (read from its model list at session start; sent top level and in the chat template arguments if Pi sends
+  one there) and with at most 20,480 output tokens, above the largest real reply seen on the founder's server. Before, it ran at the
+  session's effort and often thought itself into the same stall again. Other requests and other APIs are unchanged. A stop at that
+  smaller cap counts as a full-cap stop, so it gets the next act-now turn rather than a length retry.
+
 ## [1.10.5]
 
 ### Fixed
