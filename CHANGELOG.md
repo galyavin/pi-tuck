@@ -3,6 +3,16 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.1]
+
+### Fixed
+
+- Reply room under Pi 1.7: Pi 1.7 keeps a safety margin of 15% of the input (at least 4,096 tokens) while that still leaves 32,768 output
+  tokens. pi-tuck assumed a fixed 4,096, so at long context with a model allowing more than 32,768 output tokens it planned more reply
+  room than Pi gives (for example 128,000 instead of 80,000 at 800,000 input in a 1M window). pi-tuck now asks Pi's own limit, at the
+  input size in question, how much input still leaves a given reply, wherever it planned with the fixed margin. Under earlier Pi
+  versions, and for any model allowing at most 32,768 output tokens, nothing changes.
+
 ## [1.11.0]
 
 ### Changed
