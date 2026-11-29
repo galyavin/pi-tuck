@@ -38,6 +38,14 @@ Read the original by the hit's `entryId`, or use `{"index": 212}` to follow a `#
 
 Pi-tuck needs a supported Pi version and a nonvirtual model with a valid context window. Setting `"compaction": { "enabled": false }` in Pi's settings disables automatic compaction and makes pi-tuck stand down, including for `/compact` and recall. `/tuck` reports why a loaded compactor is standing down. Capacity notices go to stderr in headless runs.
 
+## Long runs
+
+Three Pi agents worked for about two days on a hard research codebase, on one local model with a 272k window. That came to about 2,500 model requests and over 300M tokens of context.
+
+Each time an agent filled its window, pi-tuck cut it back to about 40k tokens, with no model call. That happened about ten times, and every agent kept working after every cut.
+
+The run showed us a few rough edges, and later releases fixed them. We keep watching long runs like this one.
+
 ## Footer
 
 In Pi's terminal UI, pi-tuck replaces Pi's footer. Under the folder and git branch, the bar fills toward pi-tuck's trim point, the number `/tuck` reports: a full bar means pi-tuck trims. Next to it are the context size and the trim point, the trim count once pi-tuck has trimmed, the cost when it is above $0, and the model with its thinking level. Other extensions' statuses stay below. The bar turns yellow at 85% of the trim point. A narrow terminal shows only the bar and the two sizes. Right after a trim, before the next reply, the size is the trim's own estimate, shown with `~`. When pi-tuck is not trimming for the model, the line shows the context against the window. `/tuck` shows the trim history.
