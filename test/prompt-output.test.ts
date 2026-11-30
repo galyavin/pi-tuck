@@ -72,3 +72,16 @@ test('the deepest floor carries the prompt output and does not claim action or f
 	expect(draft.compaction.summary).not.toContain('actions and files listed above');
 	expect(draft.compaction.summary).toContain('no list of actions or files was kept');
 });
+
+test('a leading "cd DIR &&" does not hide the command a user prompt names', () => {
+	const cwd = '/prompt-output-cd', manager = SessionManager.inMemory(cwd);
+	manager.getHeader()!.cwd = cwd;
+	manager.appendMessage({ role: 'user', content: 'New telex. Run: telex read rw-builder', timestamp: 0 });
+	manager.appendMessage(answer([{ type: 'toolCall', id: 'c0', name: 'bash', arguments: { command: 'cd /work/repo && telex read rw-builder 2>&1' } }], 'toolUse'));
+	const id = manager.appendMessage({ role: 'toolResult', toolCallId: 'c0', toolName: 'bash', isError: false, content: [{ type: 'text', text: TASK }], timestamp: 0 });
+	manager.appendMessage(answer([{ type: 'text', text: 'Done.' }]));
+	const indices = buildGlobalIndexById(manager.getEntries());
+	const kept = promptOutputCandidates([manager.getHeader()!, ...manager.getBranch()], indices, () => true);
+	expect(kept.map(r => r.sourceIndex)).toEqual([indices.get(id)]);
+	expect(kept[0]!.text!.startsWith('bash cd /work/repo && telex read rw-builder 2>&1 (run as a user prompt asked;')).toBe(true);
+});

@@ -70,7 +70,10 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		if (message.role !== "assistant" || prompt === undefined || isDiscardedResponse(message)) continue;
 		for (const block of message.content) {
 			if (block.type !== "toolCall" || block.name !== "bash" || typeof (block.arguments as { command?: unknown })?.command !== "string") continue;
-			const command = (block.arguments as { command: string }).command, lead = words(command.split(/[|;&<>]|\d>/u)[0]!);
+			const command = (block.arguments as { command: string }).command;
+			// A leading "cd DIR &&" is not what the prompt names; classifyBash already recognizes it.
+			const rest = classifyBash(command).directory === undefined ? command : command.slice(command.indexOf("&&") + 2);
+			const lead = words(rest.split(/[|;&<>]|\d>/u)[0]!);
 			if (lead.includes(" ") && prompt.includes(lead)) named.set(block.id, command);
 		}
 		prompt = undefined;
