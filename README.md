@@ -134,6 +134,10 @@ See [Contributing](CONTRIBUTING.md) for stress tests and [the changelog](CHANGEL
 
 The [benchmark index](benchmark/README.md) records the models, versions, plans, and scope of each result.
 
+## Author
+
+Rustem Galyavin · [galyavin.com](https://galyavin.com)
+
 ## Credits and license
 
 MIT. pi-tuck grew out of [pi-vcc](https://github.com/sting8k/pi-vcc) and includes code from [pi-blackhole](https://github.com/k0valik/pi-blackhole) and [Pi](https://github.com/earendil-works/pi). See [NOTICE](NOTICE).
