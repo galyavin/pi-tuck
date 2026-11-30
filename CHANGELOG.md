@@ -3,6 +3,13 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.2]
+
+### Fixed
+
+- Kept prompt outputs: when a user prompt names a command (for example "Run: telex read NAME") and the agent runs it as
+  `cd DIR && telex read NAME`, the output is now carried whole in the summary, as it already was without the `cd` prefix.
+
 ## [1.11.1]
 
 ### Fixed
