@@ -55,7 +55,7 @@ test('A: the initiating prompt is quoted verbatim in the summary', () => {
 	} finally { s.dispose(); }
 });
 
-test('A: a long first prompt keeps its head and says how to recall the rest', () => {
+test('A: a long first prompt keeps its head and tail and says how to recall the rest (1.12.1)', () => {
 	const first = 'Task line.\n'.repeat(25000); // longer than the room at this window
 	expect(first.length).toBeGreaterThan(120000);
 	const s = session(first, []);
@@ -64,14 +64,15 @@ test('A: a long first prompt keeps its head and says how to recall the rest', ()
 		if (!draft.compaction) throw new Error(draft.unavailable);
 		const rows = records(draft.compaction.summary);
 		const excerpt = rows.find(r => r.kind === 'excerpt' && r.role === 'user' && r.text!.startsWith('Task line.'))!;
-		// First and recent answered prompts use the same room-derived opening.
-		const kept = excerpt.text!.length;
-		expect(kept).toBeGreaterThan(0); expect(kept).toBeLessThan(first.length); expect(first.startsWith(excerpt.text!)).toBe(true);
-		const note = rows.find(r => r.kind === 'omission' && r.sourceIndex === excerpt.sourceIndex)!;
-		expect(note.reason).toContain(`tuck_recall {"index":${excerpt.sourceIndex},"offset":${kept}}`);
+		const locator = excerpt.text!.match(new RegExp(`tuck_recall \\{"index":${excerpt.sourceIndex},"offset":(\\d+)\\}`));
+		expect(locator).not.toBeNull();
+		const head = Number(locator![1]);
+		expect(head).toBeGreaterThan(0);
+		expect(excerpt.text!.startsWith(first.slice(0, head))).toBe(true);
+		expect(excerpt.text!.length).toBeLessThan(first.length);
 		// The locator reads exactly the omitted remainder.
-		const read = tuckRecall(tuck, s.manager.getEntries(), s.manager.getBranch(), { index: excerpt.sourceIndex!, offset: kept }) as { entries: { text: string }[] };
-		expect(read.entries[0]!.text).toBe(first.slice(kept, kept + 8000));
+		const read = tuckRecall(tuck, s.manager.getEntries(), s.manager.getBranch(), { index: excerpt.sourceIndex!, offset: head }) as { entries: { text: string }[] };
+		expect(read.entries[0]!.text).toBe(first.slice(head, head + 8000));
 	} finally { s.dispose(); }
 });
 

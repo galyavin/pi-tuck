@@ -120,12 +120,13 @@ function rankedFixture(laterEdit = false, olderItems = false) {
 }
 
 test('observations use room after dialogue and disappear before protected openings or the pinned native tail', () => {
-  const f = rankedFixture(), large = f.draft(1200);
+  // 1.12.1: the whole first prompt takes 25 more tokens than its old 80-character opening.
+  const f = rankedFixture(), large = f.draft(1250);
   if (!large.compaction) throw new Error(large.unavailable);
   expect(large.compaction.summary).toContain('(output tail):');
   expect(large.compaction.summary).toContain('(definitions as of #1):');
   let tight: ReturnType<typeof f.draft> | undefined;
-  for (let room = 1150; room >= 350; room -= 5) {
+  for (let room = 1200; room >= 350; room -= 5) {
     const candidate = f.draft(room);
     if (!candidate.compaction || candidate.compaction.firstKeptEntryId !== large.compaction.firstKeptEntryId) continue;
     if (!candidate.compaction.summary.includes('(output tail):') && !candidate.compaction.summary.includes('(definitions as of #')) { tight = candidate; break; }

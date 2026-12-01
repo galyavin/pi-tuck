@@ -10,6 +10,7 @@ import { MAX_ACTION_LINES, MAX_LEDGER_LINES, actionItems, actionRecords, ledgerI
 import { keptReadCandidates, promptOutputCandidates } from "./kept-reads.js";
 import { workingSetCandidates, type WorkingFile } from "./working-set.js";
 import { keptSearchCandidates } from "./kept-searches.js";
+import { clipText } from "./clip.js";
 import { fileObservations, thinkingRecords } from "./content-observations";
 import { pathKey } from "./path-key";
 import { convertToLlm, SessionManager, type ExtensionContext,
@@ -34,6 +35,8 @@ export interface RecallContinuation { query: string; throughEntryId: string; off
 export const MAX_RANKED_RESPONSE_CHARACTERS = 16000;
 /** The share of the summary's own allowance (beyond protected prompts) that the working set may take. */
 export const WORKING_SET_SHARE = 2 / 3;
+/** The first user turn (the task statement) rides whole in every summary up to this many characters, and no more characters than an eighth of the room's tokens (rooms below 64k); a longer one keeps its head and tail (1.12.1). */
+export const FIRST_TURN_CHARACTERS = 8_000;
 /** Deliberately narrow contract with the pinned pi-tuck source exports. No standalone hooks are installed. */
 export interface Tuck {
 	buildOwnCut(entries: SessionEntry[], keep: number): Cut;
@@ -181,6 +184,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     if (!header) throw new Error("Missing native session header");
     const before = measure(projected.messages), room = Math.max(0, model.contextWindow - reserveTokens - 1);
     const minimumOpeningLength = 80, openingLength = Math.max(80, Math.floor(Math.sqrt(room * 4)));
+    // At most about a thirty-second of the room in tokens, so a small window keeps its cut room (1.12.1).
+    const firstTurnCap = Math.min(FIRST_TURN_CHARACTERS, Math.floor(room / 8));
     const positions = new Map(entries.map((entry, at) => [entry.id, at]));
     const originals = tuck.buildOwnCut(entries.filter(entry => entry.type !== "compaction"), 0);
     if (!originals.ok) return { unavailable: "No eligible original prefix to compile" };
@@ -263,6 +268,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         list.forEach((unit, at) => count[at + 1] = count[at]! + unit.count);
         return [role, { end, count }];
     })) as Record<keyof typeof units, { end: Int32Array; count: Int32Array }>;
+    const shorter = (a: string, b: string) => a.length < b.length ? a : b;
     const quoteCache = new Map<string, { records: TranscriptRecord[]; cost: number; whole: boolean }>();
     const quote = (entry: SessionEntry, take: number) => {
         const key = `${entry.id}:${take}`;
@@ -272,11 +278,14 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         const text = entry.type === "custom_message" ? textOf(entry.content) : entry.type === "message" && entry.message.role === "user" ? textOf(entry.message.content) : "";
         const sourceTimes = index === undefined ? undefined : [{ sourceIndex: index, ...resolveSourceTime(entry) }];
         // Custom entries have a native identity but no global message index.
-        const records: TranscriptRecord[] = index === undefined && entry.type !== "custom_message" ? [] : take === Infinity
-            ? [{ kind: "excerpt", role: entry.type === "custom_message" ? "custom" : "user", ...(index === undefined ? {} : { sourceIndex: index }), text, sourceTimes,
+        // The first user turn as an anchor: whole up to its cap, else its head and tail (1.12.1). A protected input stays whole.
+        const firstTurn = entry.id === firstUser?.id && take === firstTurnCap;
+        const records: TranscriptRecord[] = index === undefined && entry.type !== "custom_message" ? [] : take === Infinity || firstTurn
+            ? [{ kind: "excerpt", role: entry.type === "custom_message" ? "custom" : "user", ...(index === undefined ? {} : { sourceIndex: index }),
+                text: firstTurn && text.length > take ? shorter(clipText(text, take, { index: index! }), text) : text, sourceTimes,
                 ...(entry.type === "custom_message" ? { sourceEntryId: entry.id } : {}) }]
             : userPrefixRecords({ kind: "user", text, originalText: text, startsSource: true, sourceIndex: index }, undefined, take).map(record => ({ ...record, sourceTimes }));
-        cached = { records, cost: lineCost(records), whole: take >= text.length };
+        cached = { records, cost: lineCost(records), whole: take >= text.length || firstTurn && records[0]?.text === text };
         quoteCache.set(key, cached);
         return cached;
     };
@@ -290,7 +299,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         };
         if (latestPosition >= 0 && latestPosition < boundary && latestTextOnly) add(latest!, Infinity);
         if (currentPosition >= 0 && currentPosition < boundary && current?.id !== latest?.id) add(current!, Infinity);
-        for (const entry of anchors) if (entry.id !== latest?.id && entry.id !== current?.id && positions.get(entry.id)! < boundary) add(entry, length);
+        for (const entry of anchors) if (entry.id !== latest?.id && entry.id !== current?.id && positions.get(entry.id)! < boundary) add(entry, entry.id === firstUser?.id ? firstTurnCap : length);
         const omissions: TranscriptRecord[] = [];
         for (const role of ["user", "assistant", "toolResult"] as const) {
             const list = units[role], prefix = prefixes[role];

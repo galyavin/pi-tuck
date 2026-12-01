@@ -1,13 +1,13 @@
 {
 	"prose-heavy@32k": {
 		"rounds": 72,
-		"cuts": 3,
-		"cutsPer100Rounds": 4.17,
+		"cuts": 4,
+		"cutsPer100Rounds": 5.56,
 		"lowYieldShare": 0,
-		"carriedMean": 10288,
-		"carriedMax": 14084,
-		"summaryCharsMean": 20650,
-		"summaryCharsMax": 23495,
+		"carriedMean": 12458,
+		"carriedMax": 14682,
+		"summaryCharsMean": 19116,
+		"summaryCharsMax": 20436,
 		"refusals": 0,
 		"medianCutMs": 6.3,
 		"cutPerReference": 4.33

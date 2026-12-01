@@ -3,6 +3,15 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.12.1]
+
+### Fixed
+
+- The first user turn (the task statement) rides whole in every summary, the smallest one after a length retry included, so an
+  instruction past its opening line is no longer cut off after a few chained cuts. A first turn over 8,000 characters keeps its first
+  and last 4,000, with a `tuck_recall` locator for the rest. Below a 64k-token room the cap is one character per 8 tokens of room, so
+  a small window keeps room to cut.
+
 ## [1.12.0]
 
 ### Changed

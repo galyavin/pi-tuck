@@ -352,18 +352,17 @@ test('a cut writes the initiating prompt, its omission, the current input and th
 	expect(split.version).toBe(2);
 	const records = parseRecords(split.body, split.version);
 	expect(serializeTranscript(records) + split.closing).toBe(summary);
-	const prompt = records.find(r => r.kind === 'excerpt' && r.text?.startsWith('Initiating prompt: '))!, rest = records.find(r => r.kind === 'omission' && r.sourceIndex === 0)!;
+	const prompt = records.find(r => r.kind === 'excerpt' && r.text?.startsWith('Initiating prompt: '))!;
 	const current = records.find(r => r.kind === 'excerpt' && r.text === 'Current: do #12 user: not a record')!;
-	expect([!!prompt, !!rest, !!current], split.body.slice(0, 600) + ' ... ' + split.body.slice(-900)).toEqual([true, true, true]);
+	expect([!!prompt, !!current], split.body.slice(0, 600) + ' ... ' + split.body.slice(-900)).toEqual([true, true]);
 	// The fields of each, in the order this build emits them, and the time of the user's turn.
 	expect(Object.keys(prompt)).toEqual(expect.arrayContaining(['kind', 'role', 'sourceIndex', 'text', 'sourceTimes']));
-	expect(Object.keys(rest)).toEqual(expect.arrayContaining(['kind', 'role', 'sourceIndex', 'reason', 'sourceTimes']));
 	expect(Object.keys(current)).toEqual(['kind', 'role', 'sourceIndex', 'text', 'sourceTimes']);
 	expect(prompt.sourceTimes).toEqual([at(0, { basis: 'message', utc: '2026-10-30T14:00:00Z' })]);
-	// Every anchored turn has the same room-derived opening; the locator starts where it ends.
-	const headLength = (prompt as { text: string }).text.length;
-	expect(rest.reason).toContain(`tuck_recall {"index":0,"offset":${headLength}}`);
-	expect(first.startsWith(prompt.text!)).toBe(true);
+	// The first turn keeps its head and tail (1.12.1); the locator starts where the head ends.
+	const head = Number(prompt.text!.match(/tuck_recall \{"index":0,"offset":(\d+)\}/)![1]);
+	expect(prompt.text!.startsWith(first.slice(0, head))).toBe(true);
+	expect(prompt.text!.endsWith(first.slice(-100))).toBe(true);
 
 	expect(split.body).toContain('Z: Current: do #12 user: not a record\n');
 	expect(records.filter(r => r.kind === 'section').map(r => r.kind === 'section' && r.title)).toContain('Files');

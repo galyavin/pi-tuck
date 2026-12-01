@@ -9,12 +9,15 @@ export interface Clip { toolCallId: string; content: ToolResultMessage["content"
 const textOf = (message: ToolResultMessage) => message.content.every(block => block.type === "text")
     ? message.content.map(block => block.type === "text" ? block.text : "").join("\n") : undefined;
 
-const clipped = (text: string, keep: number, entryId: string): ToolResultMessage["content"] => {
+/** `keep` characters of the text, half head and half tail, with where the rest is: the `tuck_recall` locator plus the offset the gap starts at. */
+export const clipText = (text: string, keep: number, locator: { entryId: string } | { index: number }): string => {
     const head = Math.ceil(keep / 2), tail = keep - head;
-    return [{ type: "text", text: text.slice(0, head) +
+    return text.slice(0, head) +
         `\n[pi-tuck: characters ${head}-${text.length - tail} of ${text.length} are not shown, to fit the context window; read them with ` +
-        `tuck_recall {"entryId":"${entryId}","offset":${head}}, up to ${MAX_RECALL_CHARACTERS} characters a call]\n` + text.slice(text.length - tail) }];
+        `tuck_recall ${JSON.stringify({ ...locator, offset: head })}, up to ${MAX_RECALL_CHARACTERS} characters a call]\n` + text.slice(text.length - tail);
 };
+
+const clipped = (text: string, keep: number, entryId: string): ToolResultMessage["content"] => [{ type: "text", text: clipText(text, keep, { entryId }) }];
 
 /** The budgets to offer a fresh round the room cannot hold whole, in the units the round and the mandatory input are counted in, tried in order.
  * The room is the provider's, so it is divided by the factor the provider's counts have been running at - the same conversion the planner's own
