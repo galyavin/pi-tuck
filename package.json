@@ -1,6 +1,6 @@
 {
   "name": "pi-tuck",
-  "version": "1.11.2",
+  "version": "1.12.0",
   "description": "Deterministic compaction for Pi with no model call, plus exact recall of earlier history.",
   "keywords": [
     "pi-package",

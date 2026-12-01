@@ -3,6 +3,19 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.12.0]
+
+### Changed
+
+- Reply cap: on a Chat Completions reasoning model, each request (other than the act-now turn) asks for at most twice the largest reply
+  this model wrote on the branch, finished or length-stopped, at least 32,768 tokens, and never more than `maxTokens` or what Pi sends.
+  A large `maxTokens` no longer needs a hand-set lower value. A thinking-only stop at this cap is a full-cap stop: the act-now turn
+  follows, and the stopped output raises the next cap. The `llamaContinuation` model keeps its configured cap.
+- Thinking level: when Pi sends `reasoning_effort` only in the chat template arguments and the server lists thinking levels, pi-tuck
+  also sends it at the top level.
+- Lean line: off for a model whose `models.json` input and cache-read prices are both 0. `cacheSensitiveModels` still turns it off for
+  any model.
+
 ## [1.11.2]
 
 ### Fixed

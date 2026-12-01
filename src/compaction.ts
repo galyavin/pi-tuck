@@ -97,6 +97,38 @@ export function actNowPayload(payload: unknown, effort: string | undefined): { p
     }
     return { payload: out, cap };
 }
+/** Zero tuning (1.12.0): the reply cap a reasoning request asks for, never above what Pi sent. A reply this model wrote on the branch is
+ * evidence of the room it needs, so the cap is twice the largest one (finished or length-stopped), at least 32,768. A thinking-only stop at
+ * this cap takes the act-now path; its saved output then raises the next cap. Read from the log, so a restart or /tree keeps it. */
+export const AUTO_CAP_FLOOR = 32_768;
+export function autoReplyCap(branch: readonly SessionEntry[], model: { provider: string; api: string; id: string }): number {
+    let largest = 0;
+    for (const entry of branch) {
+        if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+        const message = entry.message;
+        if (message.model !== model.id || message.provider !== model.provider || message.api !== model.api) continue;
+        if (message.stopReason !== "stop" && message.stopReason !== "toolUse" && message.stopReason !== "length") continue;
+        const output = message.usage?.output;
+        if (typeof output === "number" && Number.isFinite(output) && output > largest) largest = output;
+    }
+    return Math.max(AUTO_CAP_FLOOR, Math.ceil(2 * largest));
+}
+/** Lower the reply cap fields to `cap` (when given) and copy a template-only reasoning effort to the top level (when the server listed
+ * efforts). `cap` in the result is set only when it lowered what Pi sent: a stop there is a full-cap stop. Undefined when nothing changes. */
+export function zeroTuningPayload(payload: unknown, cap: number | undefined, mirrorEffort: boolean): { payload: Record<string, unknown>; cap?: number } | undefined {
+    const body = payload as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return undefined;
+    const out: Record<string, unknown> = { ...body };
+    let changed = false, lowered: number | undefined;
+    if (cap !== undefined) for (const field of ["max_tokens", "max_completion_tokens"]) {
+        if (typeof out[field] === "number" && (out[field] as number) > cap) { out[field] = lowered = cap; changed = true; }
+    }
+    const kwargs = out.chat_template_kwargs as Record<string, unknown> | undefined;
+    if (mirrorEffort && out.reasoning_effort === undefined && kwargs && typeof kwargs === "object" && typeof kwargs.reasoning_effort === "string") {
+        out.reasoning_effort = kwargs.reasoning_effort; changed = true;
+    }
+    return changed ? { payload: out, cap: lowered } : undefined;
+}
 /** At most this many act-now turns in a row; after that a stall gets the cap-stop notice until a reply finishes (stop or toolUse). */
 const ACT_NOW_LIMIT = 2;
 /** Act-now turns on the branch since its last finished reply (stopReason "stop" or "toolUse"). Read from the log, so a restart, /tree
@@ -367,16 +399,28 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const rearmLengthRetry = (ctx: ExtensionContext) => {
         if (ctx.model && `${ctx.model.provider}/${ctx.model.id}` !== options.continuationModel) run?.rearmLengthRetry();
     };
-    // The act-now request asks for a short act, so it goes out at the server's lowest effort with a smaller cap. The cap sent is kept: a stop
-    // at it is a full-cap stop, not a squeezed one.
-    let actNowCap: number | undefined;
+    // The act-now request asks for a short act, so it goes out at the server's lowest effort with a smaller cap. Other requests get the
+    // zero-tuning cap (reasoning models) and effort mirror. The cap pi-tuck set is kept: a stop at it is a full-cap stop, not a squeezed one.
+    // The continuation model keeps its configured cap: its continuation only follows a stop at exactly that cap.
+    let ownCap: number | undefined;
     pi.on("before_provider_request", async (event, ctx) => {
+        ownCap = undefined;
         const model = ctx.model;
-        if (model?.api !== "openai-completions" || !actNowPayload(event.payload, undefined)) { actNowCap = undefined; return undefined; }
+        if (model?.api !== "openai-completions") return undefined;
+        const body = event.payload as Record<string, unknown> | null;
+        if (body && typeof body === "object" && body.continue_final_message !== undefined) return undefined;
         await pendingCheck;
-        const rewritten = actNowPayload(event.payload, lowestEffort(serverEfforts.get(`${model.provider}/${model.id}`)))!;
-        actNowCap = rewritten.cap;
-        return rewritten.payload;
+        const efforts = serverEfforts.get(`${model.provider}/${model.id}`);
+        if (actNowPayload(event.payload, undefined)) {
+            const rewritten = actNowPayload(event.payload, lowestEffort(efforts))!;
+            ownCap = rewritten.cap;
+            return rewritten.payload;
+        }
+        const cap = model.reasoning && `${model.provider}/${model.id}` !== options.continuationModel
+            ? autoReplyCap(ctx.sessionManager.getBranch(), model) : undefined;
+        const rewritten = zeroTuningPayload(event.payload, cap, efforts !== undefined);
+        ownCap = rewritten?.cap;
+        return rewritten?.payload;
     });
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
     pi.on("message_start", (event, ctx) => { if (event.message.role === "user" && textOf(event.message.content) !== ACT_NOW) rearmLengthRetry(ctx); });
@@ -454,9 +498,11 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     // Lean line (lean.ts): once the branch has a cut and a measured growth rate, a cut also becomes due at K + sqrt(2(K + R)·δ / h), the
     // economic order quantity of the context, when that is below the line above. Never later than it, and admission is unchanged: a cut it
-    // asks for is opportunistic, so one that cannot be planned is no cut. Off where the thrash line is off.
+    // asks for is opportunistic, so one that cannot be planned is no cut. Off where the thrash line is off, and on a free model (input and
+    // cache-read prices both 0, 1.12.0): there a held token costs nothing, so an early cut only spends prefill time.
     const leanLimit = (ctx: ExtensionContext): number | undefined => {
         if (options.cutAt !== undefined || options.requestReserve || !ctx.model || preservePrefix(ctx)) return undefined;
+        if (!ctx.model.cost?.input && !ctx.model.cost?.cacheRead) return undefined;
         return leanLine(ctx.sessionManager.getBranch());
     };
     // A cut the lean line makes due inside the band is sized by that line, not by the tenth-of-the-room rule for opportunistic cuts.
@@ -1139,7 +1185,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         // Native Pi does not compact-and-retry output that reached the catalogue cap.
         if (event.message.role !== "assistant" || !ctx.model) return;
         const stoppedOutput = event.message.usage?.output;
-        if (stoppedOutput >= (actNowCap ?? ctx.model.maxTokens)) {
+        if (stoppedOutput >= (ownCap ?? ctx.model.maxTokens)) {
             return { entries: event.entries, continue: false };
         }
         // Pi's supported boundary drafts commit before finishTurn honors `continue`. Omitting the selected failed response also prevents

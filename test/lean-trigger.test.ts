@@ -91,6 +91,16 @@ test('a cache-sensitive model never gets a lean cut', async () => {
  expect((await scenario({ ...large, ...lean, complete: 12_000 })).cuts).toBe(1);
 });
 
+test('a free model (input and cache-read prices 0) never gets a lean cut (1.12.0)', async () => {
+ const free = { cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+ const r = await scenario({ ...large, ...lean, limits: { ...large.limits, ...free } as typeof large.limits, complete: 12_000 });
+ expect(r.faults, r.probe).toEqual([]);
+ expect(r.cuts, r.probe).toBe(0);
+ // An input price alone keeps it on.
+ const priced = { cost: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0 } };
+ expect((await scenario({ ...large, ...lean, limits: { ...large.limits, ...priced } as typeof large.limits, complete: 12_000 })).cuts).toBe(1);
+});
+
 // A cut planned at prompt time or by the guard is carried by requests at once and saved at the next boundary, after the reply that carried
 // it. Both log orders must read as the clean case: K is what the cut left, growth never takes the drop (state-machine review L1).
 test('a cut saved after the reply that carried it gives the same K and growth as one saved before it', () => {
