@@ -40,11 +40,11 @@ Pi-tuck needs a supported Pi version and a nonvirtual model with a valid context
 
 ## Long runs
 
-Three Pi agents worked for about two days on a hard research codebase, on one local model with a 272k window. That came to about 2,500 model requests and over 300M tokens of context.
+Three Pi agents worked for 72 hours on a hard research codebase, on one local model with a 272k window (later 230k). That came to 4,877 model requests and over 560M tokens of context.
 
-Each time an agent filled its window, pi-tuck cut it back to about 40k tokens, with no model call. That happened about ten times, and every agent kept working after every cut.
+Each time an agent filled its window, pi-tuck cut it back with no model call: 23 times in all. After a cut, pi-tuck kept about 20k tokens of conversation; with the system prompt and tools, the context was about 40k. Every agent kept working after every cut.
 
-The run showed us a few rough edges, and later releases fixed them. We keep watching long runs like this one.
+The run showed us a few rough edges; the [case study](docs/case-study-long-run.md) lists each one and what changed. We keep watching long runs like this one.
 
 ## Footer
 
