@@ -59,11 +59,23 @@ export function keptReadCandidates(entries: readonly (SessionEntry | SessionHead
 
 /** At most this many outputs, newest first, holding at most this much output text in all; the rest is cut with a pointer. */
 const MAX_PROMPT_OUTPUTS = 4, MAX_PROMPT_OUTPUT_CHARACTERS = 8000;
+/** At most this many outputs past the shared cap are listed by their recall index. */
+const MAX_ORDER_LOCATORS = 8;
 const words = (text: string) => text.replace(/\s+/gu, " ").trim();
+/** The commands that user turns name on a "Run: COMMAND" line (to the end of the line, backticks removed), anywhere on the branch. A session with
+ * one has a channel: the agent's orders arrive as that command's output, from the call the turn asked for and from the agent's own later calls. */
+export function promptChannels(entries: readonly (SessionEntry | SessionHeader)[]): string[] {
+	return entries.flatMap(entry => entry.type === "message" && entry.message.role === "user"
+		? [...textOf(entry.message.content).matchAll(/Run:([^\n]*)/gu)].map(match => words(match[1]!.replace(/`/gu, ""))).filter(Boolean) : []);
+}
 /** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
- * first. A message-driven agent receives its tasks this way, as tool results, so these stay whole while older observations go. */
+ * first. A message-driven agent receives its tasks this way, as tool results, so these stay whole while older observations go.
+ * With `orders` (a session with a channel): every output of a channel's command counts, a later one equal to an earlier one is skipped, and
+ * the outputs share `budget` characters with the user turns after the first (`firstUserId`), newest first. A user turn takes its length. An
+ * output that fits rides whole; the newest is never left out, and one that does not fit keeps the head and tail that do, with a recall
+ * locator (clip.ts); once nothing is left, older ones are listed by recall index. */
 export function promptOutputCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
-	resolvable: (entry: SessionEntry) => boolean): TranscriptRecord[] {
+	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string }): TranscriptRecord[] {
 	const results = new Map<string, SessionEntry>(), named = new Map<string, string>();
 	let prompt: string | undefined;
 	for (const entry of entries) {
@@ -71,31 +83,61 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		const message = entry.message;
 		if (message.role === "user") { prompt = words(textOf(message.content)); continue; }
 		if (message.role === "toolResult") { results.set(message.toolCallId, entry); continue; }
-		if (message.role !== "assistant" || prompt === undefined || isDiscardedResponse(message)) continue;
+		if (message.role !== "assistant" || prompt === undefined && !orders || isDiscardedResponse(message)) continue;
 		for (const block of message.content) {
 			if (block.type !== "toolCall" || block.name !== "bash" || typeof (block.arguments as { command?: unknown })?.command !== "string") continue;
 			const command = (block.arguments as { command: string }).command;
 			// A leading "cd DIR &&" is not what the prompt names; classifyBash already recognizes it.
 			const rest = classifyBash(command).directory === undefined ? command : command.slice(command.indexOf("&&") + 2);
 			const lead = words(rest.split(/[|;&<>]|\d>/u)[0]!);
-			if (lead.includes(" ") && prompt.includes(lead)) named.set(block.id, command);
+			if (lead.includes(" ") && (prompt?.includes(lead) || orders?.channels.some(channel => channel.includes(lead)))) named.set(block.id, command);
 		}
 		prompt = undefined;
 	}
-	const records: TranscriptRecord[] = [];
-	let room = MAX_PROMPT_OUTPUT_CHARACTERS;
-	for (const [id, command] of [...named].reverse()) {
-		const entry = results.get(id), sourceIndex = entry && indices.get(entry.id);
+	const output = (entry: SessionEntry | undefined) => {
+		const sourceIndex = entry && indices.get(entry.id);
 		if (entry?.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError || !isTextOnly(entry.message.content) ||
-			sourceIndex === undefined || !resolvable(entry)) continue;
+			sourceIndex === undefined || !resolvable(entry)) return undefined;
 		const text = textOf(entry.message.content);
-		if (!text.length) continue;
-		const kept = text.length <= room ? text : `${text.slice(0, room)}\n… (truncated; whole output: tuck_recall {"index":${sourceIndex}})`;
-		records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex,
-			text: `bash ${words(command)} (run as a user prompt asked; output as recorded at #${sourceIndex}):\n${kept}` });
-		room -= Math.min(room, text.length);
-		if (!room || records.length === MAX_PROMPT_OUTPUTS) break;
+		return text.length ? { sourceIndex, text } : undefined;
+	};
+	const record = (command: string, sourceIndex: number, kept: string): TranscriptRecord => ({ kind: "section", title: "Kept-prompt-output", sourceIndex,
+		text: `bash ${words(command)} (run as a user prompt asked; output as recorded at #${sourceIndex}):\n${kept}` });
+	const records: TranscriptRecord[] = [];
+	if (!orders) {
+		let room = MAX_PROMPT_OUTPUT_CHARACTERS;
+		for (const [id, command] of [...named].reverse()) {
+			const found = output(results.get(id));
+			if (!found) continue;
+			const { sourceIndex, text } = found;
+			records.push(record(command, sourceIndex, text.length <= room ? text : `${text.slice(0, room)}\n… (truncated; whole output: tuck_recall {"index":${sourceIndex}})`));
+			room -= Math.min(room, text.length);
+			if (!room || records.length === MAX_PROMPT_OUTPUTS) break;
+		}
+		return records;
 	}
+	const payloads = new Map<string, { command: string; sourceIndex: number; text: string }>(), seen = new Set<string>();
+	for (const [id, command] of named) {
+		const entry = results.get(id), found = output(entry);
+		if (!found || seen.has(found.text)) continue;
+		seen.add(found.text); payloads.set(entry!.id, { command, ...found });
+	}
+	const older: number[] = [];
+	let room = Math.max(0, orders.budget);
+	for (let at = entries.length - 1; at >= 0; at--) {
+		const entry = entries[at]!;
+		if (entry.type !== "message") continue;
+		if (entry.message.role === "user") { if (entry.id !== orders.firstUserId) room -= Math.min(room, textOf(entry.message.content).length); continue; }
+		const payload = payloads.get(entry.id);
+		if (!payload) continue;
+		const { command, sourceIndex, text } = payload, spare = room - clipText(text, 0, { index: sourceIndex }).length;
+		if (text.length > room && records.length && spare <= 0) { older.push(sourceIndex); continue; }
+		const kept = text.length <= room ? text : clipText(text, Math.max(0, spare), { index: sourceIndex });
+		records.push(record(command, sourceIndex, kept));
+		room -= Math.min(room, kept.length);
+	}
+	if (older.length) records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex: older[0]!,
+		text: `${older.length} older output${older.length === 1 ? "" : "s"} of these commands not shown; read one with tuck_recall {"index":N}, newest first: ${older.slice(0, MAX_ORDER_LOCATORS).join(", ")}${older.length > MAX_ORDER_LOCATORS ? ", …" : ""}` });
 	return records;
 }
 

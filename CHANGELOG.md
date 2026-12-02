@@ -3,6 +3,19 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.14.0]
+
+### Changed
+
+- Kept prompt outputs: once a user prompt gives a command after "Run:" (for example "New telex. Run: telex read NAME"), the summary carries
+  the output of every later run of that command, not only of the run that directly follows the prompt. An agent that polls its inbox by itself
+  reads its tasks this way. The newest output comes first and is never left out: one that does not fit is clipped to its head and tail with
+  a `tuck_recall` locator. An output equal to an earlier one is carried once. These outputs have one allowance, at most 16,000 characters or
+  a quarter of the summary room; the user's messages count against it too, the first one first at its own limit. Outputs past the allowance
+  are listed by recall index. The space is set aside before the dialogue is filled, in every form of the summary. On a recorded session with
+  42 cuts, the newest such output that had left the kept turns was missing from 13 summaries; it is now whole in all 42, for 21 more tokens
+  per summary on average (374 at most). Sessions with no "Run:" prompt get the same summaries as before, byte for byte.
+
 ## [1.13.1]
 
 ### Changed
