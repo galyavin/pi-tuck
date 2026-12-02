@@ -8,6 +8,7 @@ import { installCompaction } from '../src/compaction';
 import { buildGlobalIndexById } from '../src/tuck/core/global-indices';
 import { parseRecords, serializeRecords, splitSummary } from '../src/tuck/core/transcript';
 import { filterOmittedSummary } from '../src/omissions';
+import { isPlainThinking } from '../src/tuck/core/readable-content';
 
 const assistant = (content: unknown[]) => ({ role: 'assistant', content, stopReason: 'stop', timestamp: 0,
   api: 'openai-completions', provider: 'probe', model: 'probe', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -154,7 +155,6 @@ test('the registered recall description explains plain thinking and excluded rea
   expect(tool!.description).toContain('Plain thinking is readable; signed, redacted or encrypted reasoning and system records are excluded.');
 });
 
-import { isPlainThinking } from '../src/tuck/core/readable-content';
 test('openai-completions marks plain reasoning with its field name, which is not a signature', () => {
   for (const field of ['reasoning', 'reasoning_content', 'reasoning_text']) expect(isPlainThinking({ type: 'thinking', thinking: 'plan', thinkingSignature: field })).toBe(true);
   expect(isPlainThinking({ type: 'thinking', thinking: 'x', thinkingSignature: '[{"type":"reasoning.encrypted","data":"abc"}]' })).toBe(false);

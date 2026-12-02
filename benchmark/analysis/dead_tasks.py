@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from prompt_drops import dropped_prompt_tasks
-from w32_stats import TASK, text_of, scan_events
+from w32_stats import TASK, dead_set, text_of, scan_events
 
 
 def biggest_result(folder: Path) -> dict:
@@ -44,8 +44,7 @@ for folder in sorted(Path(root).glob(f"t[0-9][0-9]-{arm}")):
                 tasks[t["index"]] = t
     refused, largest = scan_events(folder)
     big = biggest_result(folder) if (folder / "events.jsonl").exists() else {}
-    sent = lambda t: sum((t.get("usage") or {}).get(k, 0) for k in ("input", "output", "cacheRead")) > 0
-    dead = {k for k in refused if k in tasks and (not sent(tasks[k]) or (k - 1) in refused)} | {k for k, t in tasks.items() if not sent(t) and t.get("aborted_for") != "wall"}  # a task that ended by itself with no tokens is lost whatever the notice (2026-11-01); one that sat on an unanswered request to the wall cap is a stall, reported apart (2026-11-05)
+    dead = dead_set(tasks, refused)
     mid = refused - dead
     dead_total += len(dead)
     mid_total += len(mid)

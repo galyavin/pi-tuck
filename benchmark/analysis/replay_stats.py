@@ -68,8 +68,7 @@ def diff(by_rec, recs):
 
 def bootstrap(by_rec, boot, rng):
     recs = list(by_rec)
-    draws = sorted(diff(by_rec, [rng.choice(recs) for _ in recs]) for _ in range(boot))
-    return draws
+    return sorted(diff(by_rec, [rng.choice(recs) for _ in recs]) for _ in range(boot))
 
 
 def chain_bootstrap(by_rec, boot, rng):
@@ -78,8 +77,7 @@ def chain_bootstrap(by_rec, boot, rng):
     for rec in by_rec:
         chains[rec.split("-")[0]].append(rec)
     keys = list(chains)
-    draws = sorted(diff(by_rec, [r for c in (rng.choice(keys) for _ in keys) for r in chains[c]]) for _ in range(boot))
-    return draws
+    return sorted(diff(by_rec, [r for c in (rng.choice(keys) for _ in keys) for r in chains[c]]) for _ in range(boot))
 
 
 def report(rows, cuts, evidence, margin, boot, seed):

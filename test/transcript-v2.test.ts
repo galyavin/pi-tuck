@@ -63,7 +63,7 @@ const PIECES = ['', ' ', '  ', '\n', '\r', '\r\n', '\\', '\\\\', '\\n', '\\r', '
 const draw = (seed: number) => {
 	const { random, int, pick } = generator(seed);
 	const text = () => Array.from({ length: int(9) }, () => pick(PIECES)).join(random() < 0.5 ? '' : ' ');
-	const time = (): SourceTime => random() < 0.15 ? { basis: 'unknown' } : { basis: random() < 0.6 ? 'message' : 'journal', utc: new Date(int(4e12) * 1 + int(1000)).toISOString().replace(/\.000Z$/, 'Z') };
+	const time = (): SourceTime => random() < 0.15 ? { basis: 'unknown' } : { basis: random() < 0.6 ? 'message' : 'journal', utc: new Date(int(4e12) + int(1000)).toISOString().replace(/\.000Z$/, 'Z') };
 	const index = () => pick([0, 1, 12, int(100000), Number.MAX_SAFE_INTEGER]);
 	const role = () => pick(['user', 'assistant', 'custom'] as const);
 	const entryId = () => (pick(PIECES.slice(1)) + text() + 'x').slice(0, 1 + int(200)) || 'x';

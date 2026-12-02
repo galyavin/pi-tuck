@@ -61,6 +61,7 @@ export interface ReadableEntry {
 	producerCall?: { sourceTime: SourceTime; name: string; id: string; arguments: Record<string, unknown> };
 }
 
+type ProducerLink = NonNullable<ReadableEntry["producerRead"]> & { sourceTime: SourceTime };
 interface DiscoveryEntry extends ReadableEntry {
 	sourceText: string;
 	ranges: { start: number; end: number }[];
@@ -117,7 +118,7 @@ function textContent(content: unknown, assistant = false): string {
 	return readableContentParts(content, assistant).map(part => part.text).join("\n");
 }
 
-function readable(entry: SessionEntry, attempts?: ReadonlyMap<string, RecordedAttempt | null>, links?: ReadonlyMap<string, NonNullable<ReadableEntry["producerRead"]> & { sourceTime: SourceTime } >): ReadableEntry | undefined {
+function readable(entry: SessionEntry, attempts?: ReadonlyMap<string, RecordedAttempt | null>, links?: ReadonlyMap<string, ProducerLink>): ReadableEntry | undefined {
 	if (!isHistorySource(entry)) return;
 	let value: Omit<ReadableEntry, "entryId" | "sourceTime"> | undefined;
 	if (entry.type === "compaction") value = { role: "compaction", text: entry.summary };
@@ -154,7 +155,7 @@ function producerReads(branch: readonly SessionEntry[]) {
 	for (const entry of branch) identities.set(entry.id, (identities.get(entry.id) ?? 0) + 1);
 	const usable = (entry: SessionEntry) => typeof entry.id === "string" && entry.id.length > 0 &&
 		entry.id.length <= MAX_RECALL_ENTRY_ID_CHARACTERS && identities.get(entry.id) === 1 && isHistorySource(entry);
-	type Call = { order: number; name: string; export?: boolean; read?: NonNullable<ReadableEntry["producerRead"]> & { sourceTime: SourceTime } };
+	type Call = { order: number; name: string; export?: boolean; read?: ProducerLink };
 	const calls = new Map<string, Call[]>(), receipts = new Map<string, { entry: SessionEntry; order: number; name: string }[]>();
 	for (const [order, entry] of branch.entries()) {
 		if (entry.type !== "message") continue;
@@ -182,7 +183,7 @@ function producerReads(branch: readonly SessionEntry[]) {
 		}
 		if (!valid || !usable(entry)) for (const call of local) delete call.read;
 	}
-	const links = new Map<string, NonNullable<ReadableEntry["producerRead"]> & { sourceTime: SourceTime }>();
+	const links = new Map<string, ProducerLink>();
 	for (const [id, producers] of calls) {
 		const results = receipts.get(id), call = producers[0], result = results?.[0];
 		if (producers.length === 1 && results?.length === 1 && call?.read && result && usable(result.entry) &&
@@ -193,7 +194,7 @@ function producerReads(branch: readonly SessionEntry[]) {
 }
 
 /** Match ranges address the unmodified readable source, including mixed messages. */
-function discoveryRanges(entry: SessionEntry, text: string, links?: ReadonlyMap<string, NonNullable<ReadableEntry["producerRead"]> & { sourceTime: SourceTime } >): { start: number; end: number }[] {
+function discoveryRanges(entry: SessionEntry, text: string, links?: ReadonlyMap<string, ProducerLink>): { start: number; end: number }[] {
 	// Saved views repeat selected originals; discovery must not rank that repetition.
 	// Explicit ID reads still expose the saved view through readable().
 	if (entry.type === "compaction") return [];
@@ -214,7 +215,7 @@ function discoveryRanges(entry: SessionEntry, text: string, links?: ReadonlyMap<
 }
 
 /** Ranking uses filtered text; excerpts retain the original readable coordinates. */
-function discoveryEntry(entry: SessionEntry, attempts?: ReadonlyMap<string, RecordedAttempt | null>, links?: ReadonlyMap<string, NonNullable<ReadableEntry["producerRead"]> & { sourceTime: SourceTime } >): DiscoveryEntry | undefined {
+function discoveryEntry(entry: SessionEntry, attempts?: ReadonlyMap<string, RecordedAttempt | null>, links?: ReadonlyMap<string, ProducerLink>): DiscoveryEntry | undefined {
 	const row = readable(entry, attempts, links);
 	if (!row) return;
 	const ranges = discoveryRanges(entry, row.text, links);
@@ -287,16 +288,6 @@ function discoveryWholeRange(row: DiscoveryEntry, passage: ReturnType<typeof dis
   read: { entryId: row.entryId, offset: range.start, limit: range.end - range.start } };
 }
 
-/**
- * The host supplies this role's current branch; this function never opens a path.
- * Query is a case-insensitive literal over eligible source ranges. Offset/limit
- * page the concatenation of matching texts, with no added separators. Without an
- * explicit offset, a source-scoped query returns the whole matching readable
- * source when it fits, otherwise disjoint exact match windows;
- * unscoped browsing starts up to 120 characters before its first match.
- * Returned nextOffset uses the same filter and can page through any long entry.
- * At most 20 fragments and 16,000 text characters are returned; metadata is bounded.
- */
 /** Add factual call context to a demanded complete receipt, never to discovery or partial pages. */
 function contextualReceipt(branch: readonly SessionEntry[], entryId: string | undefined, fragment: RecallFragment): RecallFragment {
 	const read = fragment.producerRead;
@@ -318,6 +309,16 @@ function contextualReceipt(branch: readonly SessionEntry[], entryId: string | un
 	} catch { return fragment; } // An incomplete or malformed prefix remains only a locator.
 }
 
+/**
+ * The host supplies this role's current branch; this function never opens a path.
+ * Query is a case-insensitive literal over eligible source ranges. Offset/limit
+ * page the concatenation of matching texts, with no added separators. Without an
+ * explicit offset, a source-scoped query returns the whole matching readable
+ * source when it fits, otherwise disjoint exact match windows;
+ * unscoped browsing starts up to 120 characters before its first match.
+ * Returned nextOffset uses the same filter and can page through any long entry.
+ * At most 20 fragments and 16,000 text characters are returned; metadata is bounded.
+ */
 function recallHistory(branch: readonly SessionEntry[], options: RecallOptions = {}): RecallPage {
 	const { query, entryId } = options;
 	if (query !== undefined && (typeof query !== "string" || !query.length || query.length > MAX_RECALL_QUERY_CHARACTERS))

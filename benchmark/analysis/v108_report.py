@@ -11,7 +11,7 @@ import statistics
 from pathlib import Path
 
 from prompt_drops import dropped_prompt_tasks
-from w32_stats import compare, load
+from w32_stats import compare, dead_set, load, total_cost
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root")
@@ -29,11 +29,10 @@ chains, arms = args.sessions.split(","), [args.base, args.cand]
 root = Path(args.root)
 data = {(c, a): load(root / f"{c}-{a}") for c in chains for a in arms}
 resolved = lambda d, k: int(bool(d["tasks"][k]["grade"].get("resolved")))
-sent = lambda t: sum((t.get("usage") or {}).get(u, 0) for u in ("input", "output", "cacheRead")) > 0
 
 
 def dead_and_mid(d, folder=None):
-    dead = {k for k in d["refused"] if k in d["tasks"] and (not sent(d["tasks"][k]) or (k - 1) in d["refused"])} | {k for k, t in d["tasks"].items() if not sent(t) and t.get("aborted_for") != "wall"}  # a task that ended by itself with no tokens is lost whatever the notice (2026-11-01); one that sat on an unanswered request to the wall cap is a stall, reported apart (2026-11-05)
+    dead = dead_set(d["tasks"], d["refused"])
     if args.count_dropped_prompts and folder is not None:
         dead = dead | (dropped_prompt_tasks(folder) & set(d["tasks"]))
     return dead, d["refused"] - dead
@@ -84,7 +83,7 @@ for arm in arms:
     print(f"  arm {arm}: tasks {n}, resolved {res}, dead tasks {summary[arm]['dead']} {dead}, mid-run refusals {summary[arm]['mid']} {mid}")
 b, g = summary[args.base], summary[args.cand]
 complete = b["n"] == g["n"] == 30 * len(chains) and all(set(data[(c, args.base)]["tasks"]) == set(data[(c, args.cand)]["tasks"]) for c in chains)  # the same tasks in both arms, not only the same counts
-cost_of = lambda arm: sum((data[(c, arm)]["stats"] or {}).get("cost") or 0 for c in chains if data[(c, arm)]["stats"] and not isinstance(data[(c, arm)]["stats"].get("cost"), dict))
+cost_of = lambda arm: total_cost(data[(c, arm)] for c in chains)
 print(f"  paired tasks complete in both arms: {complete} ({b['n']} and {g['n']} of {30 * len(chains)})")
 print(f"  candidate dead tasks = 0: {g['dead'] == 0}; candidate resolved {g['res']} >= base resolved {b['res']}: {g['res'] >= b['res']}; GATE: {'PASS' if complete and g['dead'] == 0 and g['res'] >= b['res'] else 'FAIL or incomplete'}")
 
@@ -129,7 +128,7 @@ for arm in arms:
     wall = sum(1 for t in tasks if t.get("aborted_for") == "wall")
     tok = {k: sum((d["stats"] or {}).get("tokens", {}).get(k, 0) for d in mine) for k in ("input", "output", "cacheRead", "cacheWrite", "total")}
     per_session = [d["stats"]["tokens"]["total"] for d in mine if d["stats"]]
-    cost = sum((d["stats"] or {}).get("cost") or 0 for d in mine if d["stats"] and not isinstance(d["stats"].get("cost"), dict))
+    cost = total_cost(mine)
     if args.cutlater:
         rc = [recall_calls(root / f"{c}-{arm}") for c in chains]
         print(f"arm {arm}: tuck_recall calls {sum(t for _, t in rc)}, of which with an offset (proxy for reads of clipped results) {sum(o for o, _ in rc)}")

@@ -271,7 +271,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     const cutAt = options.cutAt ?? DEFAULT_CUT_AT;
     if (!validCutAt(cutAt)) throw new Error("Invalid cut point: cutAt must be a number above 0 and at most 1");
-    const view = (ctx: ExtensionContext, threshold = false) => (threshold && run?.expired ? liveCut : run?.cut ?? liveCut).view(ctx);
+    const view = (ctx: ExtensionContext) => (run?.cut ?? liveCut).view(ctx);
     const liveCut = new PendingCut();
     const recorder = new IncidentRecorder(options.diagnostics);
     let proposalId: string | undefined;
@@ -527,10 +527,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const fits = (tokens: number, limit: number, ctx: ExtensionContext) => corrected(tokens, ctx) < limit;
     // The saved conversation and a cut's quantities are counted by the one function the guard counts with (strict, as the context hook is).
     const measureFor = (ctx: ExtensionContext) => (messages: Messages) => projectedConversationTokens(applyClips(messages, clips()), ctx, options.recallPolicy);
-    // The planner counts with the same function, except that it does not fail on a summary in another format: a cut can replace one
-    // (an operator's /compact repairs a session whose saved summary is foreign). Identical to the strict one for this compactor's summaries.
-    const plannerMeasureFor = (ctx: ExtensionContext) => Object.assign(
-        (messages: Messages) => projectedConversationTokens(applyClips(messages, clips()), ctx, options.recallPolicy),
+    // The planner counts with the same function, and also prices a single message.
+    const plannerMeasureFor = (ctx: ExtensionContext) => Object.assign(measureFor(ctx),
         { messageTokens: (message: Messages[number]) => conversationTokens(applyClips([message], clips())) });
     const hostMessages = (ctx: ExtensionContext) => options.hostMessages?.(ctx) ?? [];
     const toolShapes = (names: Iterable<string>) => {

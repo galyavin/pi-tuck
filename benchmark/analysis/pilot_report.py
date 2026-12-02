@@ -1,5 +1,5 @@
 """The thinking-level pilot's readout, as PREREG-PILOT.md fixes it (arm S = medium, arm U = xhigh, chain p01).
-Usage: pilot_report.py LIVE32G_DIR [--chain p01] [--slow S] [--fast U]   (the arm after --slow is the one expected to be faster; default S slow=U fast=S)
+Usage: pilot_report.py LIVE32G_DIR [--chain p01] [--medium S] [--xhigh U]   (defaults: S is the medium arm, U the xhigh arm)
 Decision: both gates use `medium` only if (1) total seconds of U / total seconds of S over the tasks finished in both arms is at least 2, and
 (2) S resolves at least one task and at least half as many as U on the same tasks. Otherwise both use `xhigh`.
 Also printed: seconds and turns per task, seconds per completed request (assistant message_start to message_end in the event log; median and mean),

@@ -39,7 +39,7 @@ afterEach(() => {
     rmSync(home, { recursive: true, force: true });
 });
 
-// The fields in v1.1.2 src/assets.ts, copied into pins.json by setup.ts and scripts/provision-eg2.py.
+// The pin fields the removed semantic-search runtime (v1.1.2) wrote into its pins.json; cleanup treats a runtime as owned only if they match.
 const pins = {
     embedding: { model: 'google/embeddinggemma-2', revision: '914f7f89142e33e77833254d9c9b90c3cef7303b', dimensions: 768, maxTokens: 8192,
         queryInstruction: 'task: search result | query: ', documentInstruction: 'title: none | text: ',
@@ -347,7 +347,6 @@ test('an ended UI cannot fail cleanup or cause another removal notice', async ()
 });
 
 test.each(['failed', 'timeout', 'thrown'] as const)('a %s size estimate omits the size but still cleans up', async mode => {
-    vi.stubGlobal('process', new Proxy(process, { get: (target, key) => key === 'platform' ? 'darwin' : Reflect.get(target, key) }));
     const index = directory('index');
     if (mode === 'timeout') vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(1001);
     const spawn = vi.mocked(execFile).mockImplementation(((file: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
@@ -363,7 +362,6 @@ test.each(['failed', 'timeout', 'thrown'] as const)('a %s size estimate omits th
 });
 
 test('size counts only removed directories, leaving a foreign file out', async () => {
-    vi.stubGlobal('process', new Proxy(process, { get: (target, key) => key === 'platform' ? 'darwin' : Reflect.get(target, key) }));
     const index = directory('index');
     writeFileSync(join(root, 'notes.txt'), 'keep');
     vi.mocked(execFile).mockImplementation(((file: string, args: string[], _options: unknown, callback: (error: null, stdout: string, stderr: string) => void) => {

@@ -119,7 +119,7 @@ const referenceHistory = Array.from({ length: 600 }, (_, i) => ({ role: i % 2 ? 
 // The goldens' cutPerReference values were recorded here (GOLDEN_RECORD=1 on Apple silicon).
 const GOLDEN_PLATFORM = 'darwin-arm64';
 // Wall-time bounds run only in the local timing bench (`npm run timing`, PI_TUCK_TIMING=1) on the Mac that recorded the goldens, before
-// each tag; CI and the release workflow assert functional values and counts only (shared-runner timing is noise; CEO, 2026-11-15).
+// each tag; CI and the release workflow assert functional values and counts only (shared-runner timing is noise).
 const TIMING = process.env.PI_TUCK_TIMING === '1';
 const cpuMs = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 function referenceCpuMs(): number {
@@ -143,7 +143,6 @@ function replay(session: Session, { window, response, mandatory }: Window, refer
 	const owner = reference ? baselineBudget! : { projectedConversationTokens };
 	const compiler = reference ? baseline! : { tuck, tuckObservedDraft };
 	const measure = (messages: never[]) => owner.projectedConversationTokens(messages, ctx);
-	const plannerMeasure = (messages: never[]) => owner.projectedConversationTokens(messages, ctx);
 	const room = window - response, band = bandOf(room, DEFAULT_CUT_AT), fits = (tokens: number, limit: number) => tokens < limit;
 	const carried = () => manager.buildSessionProjection().messages.reduce((n, m) => n + estimateTokens(m), 0);
 	let rounds = 0, refusals = 0, low = 0;
@@ -162,7 +161,7 @@ function replay(session: Session, { window, response, mandatory }: Window, refer
 		const decision = decide({ total: before + mandatory, mandatory, before, room, band, fits, unreduced: UNREDUCED,
 			plan: (target): Plan<{ compaction: NonNullable<ReturnType<typeof tuckObservedDraft>['compaction']> }> => {
 				const reserve = planningReserve(window, target === 'band' ? band : room, 1, mandatory);
-				const draft = compiler.tuckObservedDraft(compiler.tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary }, ctx, reserve, plannerMeasure as never, {}, true);
+				const draft = compiler.tuckObservedDraft(compiler.tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary }, ctx, reserve, measure as never, {}, true);
                 plans[target] = draft.compaction ? { after: draft.after, mode: draft.mode } : { reason: draft.unavailable };
 				if (!draft.compaction) {
 					if (draft.unavailable.includes(CAPACITY)) refused ??= draft.unavailable;
@@ -180,7 +179,7 @@ function replay(session: Session, { window, response, mandatory }: Window, refer
             const oldDecision = baselineBudget!.decideCut({ total: before + mandatory, mandatory, before, room, band, fits, unreduced: UNREDUCED,
                 plan: (target): Plan => {
                     const reserve = planningReserve(window, target === 'band' ? band : room, 1, mandatory);
-                    const draft = baseline.tuckObservedDraft(baseline.tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary }, ctx, reserve, plannerMeasure as never, {}, true);
+                    const draft = baseline.tuckObservedDraft(baseline.tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary }, ctx, reserve, measure as never, {}, true);
                     oldPlans[target] = draft.compaction ? { after: draft.after, mode: draft.mode } : { reason: draft.unavailable };
                     return draft.compaction ? { draft: true, after: draft.after, mode: draft.mode } : { draft: false, reason: draft.unavailable, capacityRejected: Boolean(draft.capacityRejected) };
                 } });
@@ -198,7 +197,7 @@ function replay(session: Session, { window, response, mandatory }: Window, refer
         const observation: CutObservation = { round: rounds, target: decision.target, before, after: decision.plan.after, carried: 0, mode: decision.plan.mode, boundary: manager.getBranch().findIndex(entry => entry.id === c.firstKeptEntryId), cap, overshoot: decision.plan.after - cap };
         if (baseline && !reference && !process.env.PART3_PERF_REPORT) {
             const reserve = planningReserve(window, decision.target === 'band' ? band : room, 1, mandatory);
-            const old = baseline.tuckObservedDraft(baseline.tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary }, ctx, reserve, plannerMeasure as never, {}, true);
+            const old = baseline.tuckObservedDraft(baseline.tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary }, ctx, reserve, measure as never, {}, true);
             if (old.compaction) {
                 observation.baselineAfter = old.after;
                 observation.baselineMode = old.mode; observation.baselineBoundary = manager.getBranch().findIndex(entry => entry.id === old.compaction!.firstKeptEntryId);
@@ -206,7 +205,7 @@ function replay(session: Session, { window, response, mandatory }: Window, refer
                 preview.appendCompaction(old.compaction.summary, old.compaction.firstKeptEntryId, before, old.compaction.details, true);
                 observation.baselineCarried = preview.buildSessionProjection().messages.reduce((n, m) => n + estimateTokens(m), 0);
                 if (process.env.PART3_CUT_REPORT) {
-                    observation.baselineNativeAfter = plannerMeasure(preview.buildSessionProjection().messages.filter(m => m.role !== 'compactionSummary') as never[]);
+                    observation.baselineNativeAfter = measure(preview.buildSessionProjection().messages.filter(m => m.role !== 'compactionSummary') as never[]);
                     observation.baselineSummaryAfter = old.after - observation.baselineNativeAfter;
                 }
                 if (process.env.PART3_ENFORCE === '1' && decision.plan.after > old.after)

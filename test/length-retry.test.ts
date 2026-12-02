@@ -1,8 +1,7 @@
 import { expect, test } from 'vitest';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { requestReplyFloor, thinkingOnlyLength } from '../src/request-capacity';
 import { ACT_NOW, actNowsInARow, capStopNotice } from '../src/compaction';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { statusText } from '../src/status';
 import { MODEL } from './calibration-fixture';
 import { harness } from './budget-fixture';
@@ -155,7 +154,7 @@ test('act-now: two in a row at most, then the notice; a reply that is not a stal
  } finally { await h.cleanup(); }
 });
 
-// State-machine review AN1/AN3: the count is read from the branch, so a restart, /tree or fork keeps it, and only a finished reply
+// The count is read from the branch, so a restart, /tree or fork keeps it, and only a finished reply
 // (stop or toolUse) resets it: a length stop with a cut-off tool call does not.
 test('act-now count: read from the branch; a cut-off tool call does not reset it', () => {
  const user = (text: string) => ({ type: 'message', message: { role: 'user', content: [{ type: 'text', text }], timestamp: 0 } });
@@ -171,7 +170,7 @@ test('act-now count: read from the branch; a cut-off tool call does not reset it
  expect(actNowsInARow(b(user(ACT_NOW), stall, user(ACT_NOW), stall, user('continue'), stall))).toBe(2);
 });
 
-// State-machine review AN2: operator input queued during the stall becomes the next turn; no act-now is queued behind it.
+// Operator input queued during the stall becomes the next turn; no act-now is queued behind it.
 test('act-now: none when the operator queued input during the stalled reply', async () => {
  const wire: { messages: { role: string; content: unknown }[] }[] = [];
  let queued = false;
@@ -189,7 +188,7 @@ test('act-now: none when the operator queued input during the stalled reply', as
  } finally { await h.cleanup(); }
 });
 
-// Ramsey line 1353 (1.10.3): a thinking-only stop that Pi's own clamp cut short (its margin grows with the input) while pi-tuck's estimate was
+// A thinking-only stop that Pi's own clamp cut short (its margin grows with the input) while pi-tuck's estimate was
 // under the room. The retry's cut must be an ordinary planned cut that keeps the action list and gives the full reply cap, not the deepest floor.
 test('a retry after a clamp-squeezed thinking stop plans an ordinary cut, not the deepest floor', async () => {
  const h = await harness({ at: 'prompt', complete: 44_000, host: 200, systemTokens: 2_000, history: 40_000, cycleSize: 2_000,

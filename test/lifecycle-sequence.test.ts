@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, test } from 'vitest';
 import type { Context } from '@earendil-works/pi-ai';
+import { mulberry32 } from './random-sessions';
 import { appendOnlyPair, emptyAppendOnlyCoverage, emptyCoverage, inputPresence, runSequence, type Event } from './lifecycle-sequence-fixture';
 
 test('append-only comparison sees provider prompts, tools and whole messages while ignoring message timestamps', () => {
@@ -32,7 +33,7 @@ test('append-only comparison sees provider prompts, tools and whole messages whi
     expect(appendOnlyPair(a, changed).difference).toBeDefined();
   }
   const firstCut = structuredClone(b);
-  firstCut.tools!.push(...['tuck_recall'].map(name => ({ ...tool, name })));
+  firstCut.tools!.push({ ...tool, name: 'tuck_recall' });
   expect(appendOnlyPair(a, firstCut)).toEqual({ exempt: 'historyTools' });
   firstCut.messages[0].content = 'Edited old input';
   expect(appendOnlyPair(a, firstCut).difference).toBeDefined();
@@ -64,18 +65,8 @@ for (const version of [1, 2]) test(`prompt preservation accepts whole decoded qu
   expect(inputPresence(summary(prompt, 'user', 'omission'), prompt)).toBeUndefined();
 });
 
-// Mulberry32; all choices (including resolved tree positions) are reproducible.
-function random(seed: number) {
-  return () => {
-    let t = seed += 0x6d2b79f5;
-    t = Math.imul(t ^ t >>> 15, t | 1);
-    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  };
-}
-
 function sequence(seed: number): Event[] {
-  const rng = random(seed), pick = (n: number) => Math.floor(rng() * n);
+  const rng = mulberry32(seed), pick = (n: number) => Math.floor(rng() * n);
   const shuffled = <T>(values: T[]): T[] => {
     for (let i = values.length - 1; i > 0; i--) { const j = pick(i + 1); [values[i], values[j]] = [values[j], values[i]]; }
     return values;

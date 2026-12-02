@@ -2,7 +2,7 @@ import { test, expect } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SessionManager, type ExtensionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { projectedConversationTokens } from '../src/budget';
 import { projectedMessages } from '../src/omissions';
 import { tuck, tuckObservedDraft, tuckRecall } from '../src/tuck';
@@ -101,7 +101,7 @@ test('B: the ledger lists read/write/edit paths from tool-call arguments, newest
 test('B: the ledger caps at 60 lines and counts the older paths; truncation drops the oldest; no locator without a resolvable entry', () => {
 	const manager = SessionManager.inMemory('/ledger');
 	for (let i = 0; i < 70; i++) manager.appendMessage(answer([{ type: 'toolCall', id: `r${i}`, name: 'read', arguments: { path: `f${i}` } }], 'toolUse') as never);
-	const entries = manager.getBranch() as SessionEntry[], indices = buildGlobalIndexById(entries);
+	const entries = manager.getBranch(), indices = buildGlobalIndexById(entries);
 	const items = ledgerItems(entries, indices, () => true, new Set());
 	expect(items.map(item => item.path).slice(0, 2)).toEqual(['f69', 'f68']);
 	const capped = ledgerRecords(items).map(r => r.text);

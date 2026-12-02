@@ -25,12 +25,17 @@ export const head = (text: string, max: number): string => {
  * `resolvable` says tuck_recall {index} reads the locator, so only then is it shown. A read whose result is missing points at its call. */
 export interface LedgerItem { path: string; operation: "wrote/edited" | "read"; sourceIndex?: number; locatorIndex?: number; resolvable: boolean; definitions?: FileObservation }
 
+const resultsByCall = (entries: readonly SessionEntry[]): Map<string, SessionEntry> => {
+	const results = new Map<string, SessionEntry>();
+	for (const entry of entries) if (entry.type === "message" && entry.message.role === "toolResult") results.set(entry.message.toolCallId, entry);
+	return results;
+};
+
 /** Paths exactly as recorded in read/write/edit tool-call arguments before the cut, newest last operation first. Nothing is inferred.
  * A call from a failed or aborted response, a write/edit whose result is an error, and a path with a line break are not listed. */
 export function ledgerItems(entries: readonly SessionEntry[], indices: ReadonlyMap<string, number>, resolvable: (entry: SessionEntry) => boolean,
 	failedCalls: ReadonlySet<string>, cwd?: string): LedgerItem[] {
-	const results = new Map<string, SessionEntry>();
-	for (const entry of entries) if (entry.type === "message" && entry.message.role === "toolResult") results.set(entry.message.toolCallId, entry);
+	const results = resultsByCall(entries);
 	const last = new Map<string, { path: string; operation: LedgerItem["operation"]; entry: SessionEntry; target: SessionEntry }>();
 	for (const entry of entries) {
 		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
@@ -79,8 +84,7 @@ export interface ActionItem { text: string; failed: boolean; sourceIndex?: numbe
  * aborted response is not listed; a call whose result is an error is marked. */
 export function actionItems(entries: readonly SessionEntry[], indices: ReadonlyMap<string, number>, resolvable: (entry: SessionEntry) => boolean,
 	failedCalls: ReadonlySet<string>): ActionItem[] {
-	const results = new Map<string, SessionEntry>();
-	for (const entry of entries) if (entry.type === "message" && entry.message.role === "toolResult") results.set(entry.message.toolCallId, entry);
+	const results = resultsByCall(entries);
 	const calls: { text: string; failed: boolean; result?: SessionEntry; command: boolean }[] = [];
 	for (const entry of entries) {
 		if (entry.type !== "message" || entry.message.role !== "assistant") continue;

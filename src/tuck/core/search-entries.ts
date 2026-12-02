@@ -90,9 +90,8 @@ const bm25Score = (doc: string, terms: readonly KeywordMatcher[], ctx: BM25Conte
 
 /** Rank already-eligible recall rows; filtering and paging belong to the caller. */
 export const rankRecallRows = (rows: readonly { role: string; text: string }[], query: string): number[] => {
-  const rawQuery = query.trim();
   const checkBudget = startBudget();
-  const prepared = prepareKeywordQuery(rawQuery);
+  const prepared = prepareKeywordQuery(query);
   const terms = prepared.terms;
   // Preserve the role prefix and trailing space of the original BM25 documents.
   const docs = rows.map((row) => `${row.role} ${row.text} `);

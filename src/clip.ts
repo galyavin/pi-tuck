@@ -9,8 +9,8 @@ export interface Clip { toolCallId: string; content: ToolResultMessage["content"
 const textOf = (message: ToolResultMessage) => message.content.every(block => block.type === "text")
     ? message.content.map(block => block.type === "text" ? block.text : "").join("\n") : undefined;
 
-/** `keep` characters of the text, half head and half tail, with where the rest is: the `tuck_recall` locator plus the offset the gap starts at. */
-/** `base`: where `text` starts in the readable text the locator names (the arguments of a call inside its assistant entry). */
+/** `keep` characters of the text, half head and half tail, with where the rest is: the `tuck_recall` locator plus the offset the gap starts at.
+ * `base`: where `text` starts in the readable text the locator names (the arguments of a call inside its assistant entry). */
 export const clipText = (text: string, keep: number, locator: { entryId: string } | { index: number }, base = 0): string => {
     const head = Math.ceil(keep / 2), tail = keep - head;
     return text.slice(0, head) +

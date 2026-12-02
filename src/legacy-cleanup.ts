@@ -97,7 +97,7 @@ export function cleanupLegacyFiles(ctx: ExtensionContext): Promise<void> {
             if (process.platform === "win32" || !await realDirectory(root)) { started = true; return; }
             const children = await readdir(root);
             started = true;
-            const names = [...directories, ...children.filter(name => temporaryDirectory.exec(name)?.[0] === name)];
+            const names = [...directories, ...children.filter(name => temporaryDirectory.test(name))];
             const candidates: string[] = [];
             for (const name of names) {
                 const path = join(root, name);

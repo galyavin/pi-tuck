@@ -9,7 +9,7 @@ import random
 import statistics
 from pathlib import Path
 
-from w32_stats import compare, load
+from w32_stats import compare, dead_set, load, total_cost
 
 parser = argparse.ArgumentParser()
 parser.add_argument("root")
@@ -20,7 +20,7 @@ chains = [f"t0{n}" for n in range(1, 6)]
 data = {(c, a): load(Path(args.root) / f"{c}-{a}") for c in chains for a in "ABCM"}
 resolved = lambda d, k: int(bool(d["tasks"][k]["grade"].get("resolved")))
 
-dead = {c: sorted({k for k in data[(c, "C")]["refused"] if k in data[(c, "C")]["tasks"] and (not sum((data[(c, "C")]["tasks"][k].get("usage") or {}).get(u, 0) for u in ("input", "output", "cacheRead")) or (k - 1) in data[(c, "C")]["refused"])} | {k for k, t in data[(c, "C")]["tasks"].items() if not sum((t.get("usage") or {}).get(u, 0) for u in ("input", "output", "cacheRead")) and t.get("aborted_for") != "wall"}) for c in chains}
+dead = {c: sorted(dead_set(data[(c, "C")]["tasks"], data[(c, "C")]["refused"])) for c in chains}
 mid = {c: sorted(data[(c, "C")]["refused"] - set(dead[c])) for c in chains}
 print("PART 1  dead tasks in arm C:", sum(len(v) for v in dead.values()), dead, "| mid-run refusals:", sum(len(v) for v in mid.values()), mid)
 
@@ -45,7 +45,7 @@ for arm in "ABCM":
     mine = [data[(c, arm)] for c in chains]
     tasks = [t for d in mine for t in d["tasks"].values()]
     tokens = [d["stats"]["tokens"]["total"] for d in mine if d["stats"]]
-    cost = sum((d["stats"] or {}).get("cost") or 0 for d in mine if d["stats"] and not isinstance(d["stats"].get("cost"), dict))
+    cost = total_cost(mine)
     print(f"arm {arm}: tasks {len(tasks)}, resolved {sum(1 for t in tasks if t['grade'].get('resolved'))}, turns/task {statistics.fmean(t['turns'] for t in tasks):.1f}, cuts {sum(len(d['cuts']) for d in mine)}, "
           f"tasks with a request over the room {sum(len(d['over_room']) for d in mine)}, tokens/session {statistics.fmean(tokens):,.0f}, cost ${cost:.2f}")
 recovered = [(c, k) for c in chains for k in sorted(data[(c, "B")]["refused"]) if k in data[(c, "C")]["tasks"] and k not in data[(c, "C")]["refused"]]

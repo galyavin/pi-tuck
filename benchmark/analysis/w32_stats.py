@@ -23,6 +23,21 @@ def text_of(content) -> str:
     return content if isinstance(content, str) else " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
 
 
+def sent(task) -> bool:
+    """A request that carried tokens went out."""
+    return sum((task.get("usage") or {}).get(k, 0) for k in ("input", "output", "cacheRead")) > 0
+
+
+def dead_set(tasks, refused) -> set[int]:
+    """Dead tasks: refused before any request went out, or right after a refused task; and any task that ended by itself with no tokens, whatever the notice (2026-11-01).
+    A task that sat on an unanswered request to the wall cap is a stall, reported apart (2026-11-05)."""
+    return {k for k in refused if k in tasks and (not sent(tasks[k]) or (k - 1) in refused)} | {k for k, t in tasks.items() if not sent(t) and t.get("aborted_for") != "wall"}
+
+
+def total_cost(data) -> float:
+    return sum((d["stats"] or {}).get("cost") or 0 for d in data if d["stats"] and not isinstance(d["stats"].get("cost"), dict))
+
+
 def summarising_tasks(folder: Path) -> set[int]:
     """Tasks in which a cut summarised part of the task at hand: the entry the cut keeps from comes after the task's prompt entry."""
     path = folder / "session.jsonl"
@@ -90,7 +105,6 @@ def load(folder: Path):
                 tasks[t["index"]] = t
     stats = json.loads((folder / "stats.json").read_text()) if (folder / "stats.json").exists() else None
     refused, largest = scan_events(folder)
-    sent = lambda t: sum((t.get("usage") or {}).get(k, 0) for k in ("input", "output", "cacheRead")) > 0  # a request that carried tokens went out
     dead = {k for k in refused if k in tasks and not sent(tasks[k])} | {k for k, t in tasks.items() if not sent(t) and t.get("aborted_for") != "wall"}  # PREREG-32K addendum: refused before any request was sent; and any task that ended by itself with no tokens (2026-11-01), not a stall at the wall cap (2026-11-05)
     return {"tasks": tasks, "stats": stats, "summarising": summarising_tasks(folder), "cuts": session_cuts(folder), "refused": refused, "dead": dead,
             "over_room": {t for t, n in largest.items() if n > ROOM}, "largest": max(largest.values(), default=0)}
@@ -157,7 +171,7 @@ def main():
         tasks = [t for d in mine for t in d["tasks"].values()]
         capped = sum(1 for t in tasks if t.get("aborted_for") or (t.get("ended_in_error") and not t.get("aborted_for")))
         cuts = [c for d in mine for c in d["cuts"]]
-        cost = sum((d["stats"] or {}).get("cost") or 0 for d in mine if d["stats"] and not isinstance(d["stats"].get("cost"), dict))
+        cost = total_cost(mine)
         tokens = [d["stats"]["tokens"]["total"] for d in mine if d["stats"]]
         print(f"  arm {arm}: {len(mine)} sessions, {len(tasks)} tasks, resolved {sum(1 for t in tasks if t['grade'].get('resolved'))}, stopped by cap or ended in an error stop (provider error or pi-tuck refusal) {capped}, "
               f"turns/task mean {statistics.fmean(t['turns'] for t in tasks) if tasks else 0:.1f}, cuts {len(cuts)} ({len(cuts) / max(1, len(mine)):.1f}/session), "

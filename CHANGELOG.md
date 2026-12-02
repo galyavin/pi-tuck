@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.13.1]
+
+### Changed
+
+- Internal cleanup across the code, tests and benchmark scripts, with no change to any request.
+
 ## [1.13.0]
 
 ### Changed

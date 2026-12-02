@@ -13,6 +13,7 @@ import { parseRecords, splitSummary } from '../src/tuck/core/transcript';
 const root = fileURLToPath(new URL('..', import.meta.url));
 type Compiler = Pick<typeof import('../src/tuck'), 'tuck' | 'tuckObservedDraft'>;
 let directory: string, part6: Compiler;
+const recorded = (name: string) => readFileSync(new URL(`./fixtures/regression/${name}.jsonl`, import.meta.url), 'utf8').trim().split('\n').map(line => JSON.parse(line));
 
 function observe(compiler: Compiler, input: Parameters<typeof tuckObservedDraft>[1], ctx: ExtensionContext, reserve: number) {
   let compiledIds: readonly string[] | undefined;
@@ -84,7 +85,7 @@ beforeAll(async () => {
 afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }); });
 
 test('plain-thinking openings preserve the pinned Part 6 tail at every tested room', () => {
-  const rows = readFileSync(new URL('./fixtures/regression/prose-heavy.jsonl', import.meta.url), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const rows = recorded('prose-heavy');
   const manager = SessionManager.inMemory('/part6-plain-thinking', undefined, [rows[0]]);
   for (const [at, row] of rows.filter(e => e.type === 'message').slice(0, 120).entries()) {
     const message = row.message;
@@ -114,7 +115,7 @@ test('plain-thinking openings preserve the pinned Part 6 tail at every tested ro
 }, 60_000);
 
 test('the pinned Part 6 boundary agrees near capacity edges', () => {
-  const rows = readFileSync(new URL('./fixtures/regression/prose-heavy.jsonl', import.meta.url), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const rows = recorded('prose-heavy');
   const manager = SessionManager.inMemory('/part6-tail-edges', undefined, [rows[0]]);
   for (const row of rows.filter(e => e.type === 'message').slice(0, 120)) manager.appendMessage(row.message);
   const ctx = { sessionManager: manager, cwd: '/part6-tail-edges', model: { contextWindow: 32768, maxTokens: 16384 } } as unknown as ExtensionContext;
@@ -129,7 +130,7 @@ test('the pinned Part 6 boundary agrees near capacity edges', () => {
 
 for (const name of ['prose-heavy', 'low-prose', 'large-tool-output']) {
   test(`${name}: every scheduled cut preserves Part 6's pinned tail and can displace only its older extension`, () => {
-    const recording = readFileSync(new URL(`./fixtures/regression/${name}.jsonl`, import.meta.url), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const recording = recorded(name);
     const header = recording[0] as NonNullable<ReturnType<SessionManager['getHeader']>>;
     const messages = recording.filter((entry: SessionEntry) => entry.type === 'message' && entry.message.role !== 'system') as SessionEntry[];
     let checked = 0, extended = 0, displaced = 0;
@@ -158,7 +159,7 @@ for (const name of ['prose-heavy', 'low-prose', 'large-tool-output']) {
   }, 60_000);
 
   test(`${name}: successive 81,920-window cuts preserve Part 6's pinned part at the same cut point and input`, () => {
-    const recording = readFileSync(new URL(`./fixtures/regression/${name}.jsonl`, import.meta.url), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const recording = recorded(name);
     const header = recording[0] as NonNullable<ReturnType<SessionManager['getHeader']>>;
     const messages = recording.filter((entry: SessionEntry) => entry.type === 'message' && entry.message.role !== 'system') as SessionEntry[];
     const branch: SessionEntry[] = [];

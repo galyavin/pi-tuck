@@ -140,7 +140,6 @@ test('a model switch binds a new identity: it starts at that identity\'s receipt
 
 test('after seeding, the factor still rises and stays at or above the seed while the seed is in the window; the live rise is not bounded by the ceiling', async () => {
  const seeded = sessionOf([stamp(1.19)]);
- const T = 100000;
  // A reply for the request just offered, reporting a ratio r of the request's estimate.
  const learn = (ratio: number) => async (d: Awaited<ReturnType<typeof drive>>) => { await d.offer(T); await d.reply(reporting(Math.round(T * ratio))); };
  await expectFactor(1.3, seeded, 'a higher ratio raises it', learn(1.3));
@@ -214,9 +213,8 @@ test('the seed is the first entry of the window: it holds for K-1 lower replies 
  await expectFactor(1, seeded(), 'after K replies below 1 the floor rules', times(K, ratio(0.8)));
  await expectFactor(1.3, seeded(), 'a higher reply raises it at once', ratio(1.3));
  // A model switch re-seeds from the branch and starts a fresh window.
- const other = { ...MODEL, id: 'another-model' };
- const m = sessionOf([stamp(1.19), stamp(1.3, JSON.stringify([other.provider, other.api, other.id]))]);
- await expectFactor(1.3, m, 'the other identity starts at its own seed', async d => { d.ctx.model = other; await d.offer(50000); });
+ const m = sessionOf([stamp(1.19), stamp(1.3, JSON.stringify([OTHER.provider, OTHER.api, OTHER.id]))]);
+ await expectFactor(1.3, m, 'the other identity starts at its own seed', async d => { d.ctx.model = OTHER; await d.offer(50000); });
 });
 
 test('a retry adds no ratio: a request is paired once, so a repeated or unpaired reply neither raises the factor nor delays an entry\'s aging', async () => {
@@ -315,10 +313,10 @@ test('a malformed window falls back to the factor, an out-of-range entry is clam
 });
 
 test('a model switch does not leak one identity\'s window into another\'s', async () => {
- const other = { ...MODEL, id: 'another-model' }, otherKey = JSON.stringify([other.provider, other.api, other.id]);
+ const otherKey = JSON.stringify([OTHER.provider, OTHER.api, OTHER.id]);
  const branch = () => sessionOf([stampWindow([1.1, 1.1], otherKey)]);
  // Under this model a 1.4 is learned; switching to the other identity seeds from the other's receipt and starts a fresh window.
- const switched = async (d: Rig) => { await ratio(1.4)(d); d.ctx.model = other; };
+ const switched = async (d: Rig) => { await ratio(1.4)(d); d.ctx.model = OTHER; };
  await expectFactor(1.1, branch(), 'the other identity starts at its own window', switched);
  await expectFactor(1.1, branch(), 'and ages on its own window, not this model\'s 1.4', then(switched, lowerAfter(K - 2)));
  await expectFactor(1.05, branch(), 'its two 1.1 entries leave after K new ones', then(switched, lowerAfter(K)));

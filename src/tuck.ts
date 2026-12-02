@@ -71,6 +71,7 @@ export function tuckDraft(tuck: Tuck, event: SessionBeforeCompactEvent, ctx: Ext
 export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEntry[]; tokensBefore: number; previousSummary?: string; newPrompt?: boolean; reRenderSummary?: boolean; protectedPromptEntryId?: string; deepest?: boolean; keepRecentTokens?: number }, ctx: ExtensionContext,
  reserveTokens: number, measure: Measure, policy: RecallPolicy = {}, retainCurrentInput = true): Draft {
  const { isHistorySource, readable } = createRecall(policy);
+	const resolvable = (entry: SessionEntry) => readable(entry) !== undefined;
 	const projected = ctx.sessionManager.buildSessionProjection();
 	if (input.branchEntries.some(entry => entry.type === "context_edit" && entry.replacement !== null))
 		return { unavailable: "pi-tuck does not support replacement context edits" };
@@ -183,7 +184,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const header = ctx.sessionManager.getHeader();
     if (!header) throw new Error("Missing native session header");
     const before = measure(projected.messages), room = Math.max(0, model.contextWindow - reserveTokens - 1);
-    const minimumOpeningLength = 80, openingLength = Math.max(80, Math.floor(Math.sqrt(room * 4)));
+    const minimumOpeningLength = 80, openingLength = Math.max(minimumOpeningLength, Math.floor(Math.sqrt(room * 4)));
     // At most about a thirty-second of the room in tokens, so a small window keeps its cut room (1.12.1).
     const firstTurnCap = Math.min(FIRST_TURN_CHARACTERS, Math.floor(room / 8));
     const positions = new Map(entries.map((entry, at) => [entry.id, at]));
@@ -323,7 +324,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // existing summary representation, and the required fresh/native suffix. No historical fill or room target spends reply space.
     if (input.deepest) {
         // The floor carries the outputs prompts asked for (capped at 8,000 characters) and closes without claiming lists it does not have.
-        const outputs = promptOutputCandidates([header, ...entries.slice(0, floorBoundary)], indices, entry => readable(entry) !== undefined);
+        const outputs = promptOutputCandidates([header, ...entries.slice(0, floorBoundary)], indices, resolvable);
         const summary = (serializeTranscript([...calibrationHigh.rows, ...outputs]) || TRANSCRIPT_HEADER + "\n") + DEEPEST_SUFFIX;
         const projection = preview(summary, floorBoundary);
         assertNativeToolRounds(projection);
@@ -337,8 +338,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const listsAt = (boundary: number) => {
         const cached = listCache.get(boundary);
         if (cached) return cached;
-        const compacted = entries.slice(0, boundary), resolves = (entry: SessionEntry) => readable(entry) !== undefined;
-        const files = ledgerItems(compacted, indices, resolves, failedCalls, header.cwd), actions = actionItems(compacted, indices, resolves, failedCalls);
+        const compacted = entries.slice(0, boundary);
+        const files = ledgerItems(compacted, indices, resolvable, failedCalls, header.cwd), actions = actionItems(compacted, indices, resolvable, failedCalls);
         const lists = { files, actions, records: [...actionRecords(actions), ...ledgerRecords(files)] };
         listCache.set(boundary, lists);
         return lists;
@@ -383,7 +384,6 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const maxSummaryCharacters = maxSummaryCharactersAt(boundary);
     // The working set ranks above every other summary item and is paid for from the summary, never from the native tail: up to
     // WORKING_SET_SHARE of what the summary may spend beyond its protected prompts. Whole files only; one that does not fit is skipped.
-    const resolvable = (entry: SessionEntry) => readable(entry) !== undefined;
     const workingSet = workingSetCandidates(entries, boundary, indices, header.cwd, resolvable);
     if (workingSet.files.length) {
         const allowance = Math.floor(WORKING_SET_SHARE * Math.max(0, maxSummaryCharacters - frameLength(protectedView.cost, protectedView.rows.length)));
@@ -397,13 +397,14 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     }
     const carriedKeys = new Set(carried.map(file => file.key));
     let ledger: TranscriptRecord[] = lists.records;
-    let listedKeep = Math.max(MAX_LEDGER_LINES, MAX_ACTION_LINES);
+    const maxListLines = Math.max(MAX_LEDGER_LINES, MAX_ACTION_LINES);
+    let listedKeep = maxListLines;
     // List caps are existing ranking policy; only the carried target is a
     // spending limit. Candidate list sizes have fixed, cached line prices.
     if (price(frameLength(protectedView.cost + lineCost(ledger), protectedView.rows.length + ledger.length), boundary) > target) {
       ledger = [];
       listedKeep = 0;
-      for (let keep = 0; keep <= Math.min(Math.max(MAX_LEDGER_LINES, MAX_ACTION_LINES), Math.max(lists.files.length, lists.actions.length)); keep++) {
+      for (let keep = 0; keep <= Math.min(maxListLines, Math.max(lists.files.length, lists.actions.length)); keep++) {
         const candidate = [...actionRecords(lists.actions, keep), ...ledgerRecords(lists.files, keep)];
         if (price(frameLength(protectedView.cost + lineCost(candidate), protectedView.rows.length + candidate.length), boundary) <= target) {
             ledger = candidate; listedKeep = keep;
@@ -418,16 +419,15 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // The tool round the tail boundary passed (the one crossing the tail size) rides in the closing section, so the tail is not left far
     // below its size. It is paid from the summary, up to what the native tail leaves of that size, and is reserved before the dialogue fills.
     let crossingRound: TranscriptRecord | undefined;
-    const briefRoom = Math.max(0, maxSummaryCharacters - fixedCost - (suffix.length - DIALOGUE_SUFFIX.length));
+    const maxBriefChars = Math.max(0, maxSummaryCharacters - fixedCost - (suffix.length - DIALOGUE_SUFFIX.length));
     if (boundary === preferredBoundary && (preferredBoundary > originalBoundary || budgetCut) && boundary < entries.length) {
         const crossing = entries.slice(0, boundary).findLastIndex(entry => !(entry.type === "message" && entry.message.role === "toolResult"));
         const tail = crossing < 0 ? 0 : carriedTailTokens(Math.max(nativeAt(originalBoundary), nativeAt(crossing))) - nativeAt(boundary);
         // Like the working set, at most WORKING_SET_SHARE of what the summary may spend beyond its protected rows: the dialogue keeps the rest.
-        const size = Math.min(tail, Math.floor(WORKING_SET_SHARE * briefRoom / 4));
+        const size = Math.min(tail, Math.floor(WORKING_SET_SHARE * maxBriefChars / 4));
         if (size > 0) crossingRound = crossingRoundRecord(entries, boundary, indices, resolvable, size);
     }
     const crossingCost = crossingRound ? lineCost([crossingRound]) : 0;
-    const maxBriefChars = briefRoom;
     const compileInput = { messages: sourceRows.map(row => row.message), sourceIndices: sourceRows.map(row => row.index),
         sourceEntryIds: sourceRows.map(row => row.id), sourceTimes: sourceRows.map(row => resolveSourceTime(entries[row.position]!)),
         ranking: { maxBriefChars, mandatorySourceIndices: mandatory } };

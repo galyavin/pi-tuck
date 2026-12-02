@@ -13,6 +13,7 @@ const wire = (value: unknown): Wire => {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a Chat Completions request");
     return value as Wire;
 };
+const cancelled = (message: AssistantMessage): AssistantMessage => ({ ...message, stopReason: "aborted", errorMessage: "Continuation cancelled or deadline reached" });
 const promptTokens = (message: AssistantMessage) => message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
 
 export function llamaContinuationStream(profile: LlamaContinuation, native: ApiStreamSimpleFunction) {
@@ -103,7 +104,7 @@ export function llamaContinuationStream(profile: LlamaContinuation, native: ApiS
                         clearTimeout(admissionTimer);
                     }
                     if (signal.aborted) {
-                        first = { ...first, stopReason: "aborted", errorMessage: "Continuation cancelled or deadline reached" };
+                        first = cancelled(first);
                     } else if (!cacheVerified) {
                         first = { ...first, errorMessage: CONTINUATION_CACHE_MISS };
                     } else if (second.stopReason !== "error" && second.stopReason !== "aborted" &&
@@ -151,7 +152,7 @@ export function llamaContinuationStream(profile: LlamaContinuation, native: ApiS
             } catch (error) {
                 if (!first) throw error;
                 if (signal.aborted)
-                    first = { ...first, stopReason: "aborted", errorMessage: "Continuation cancelled or deadline reached" };
+                    first = cancelled(first);
             } finally {
                 if (thinkingEnd) output.push(thinkingEnd);
             }

@@ -23,7 +23,6 @@ export function rereadsAfterCuts(branch: readonly SessionEntry[]): Rereads {
 		if (message.role === "assistant") {
 			if (isDiscardedResponse(message)) continue;
 			if (epoch[i] !== current) { current = epoch[i]; replies = 0; }
-			const cuts = current;
 			replies++;
 			for (const block of message.content) {
 				if (block.type !== "toolCall" || block.name !== "read" || !block.arguments || typeof block.arguments !== "object") continue;

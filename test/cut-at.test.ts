@@ -194,7 +194,7 @@ test(`${at} boundary: a request inside the lean band is cut at cutAt 0.6 and lef
 test('cutAt 0.6, Pi\'s own threshold ask: below the lean band it is declined, from the lean band up it yields the compactor\'s own decision', async () => {
 	// Pi's usage threshold (window less compaction.reserveTokens) counts the last reply's output tokens too, so a large output makes it
 	// ask for a cut on a request the compactor measures lower. The compactor answers with the same gate as its own triggers.
-	const lean = bandOf(ROOM, F), GROWTH = 12000, CLEAR = 20;
+	const GROWTH = 12000, CLEAR = 20;
 	const base = { host: HOST, usageRatio: 0.998, outputTokens: 200000, fresh: 40000, at: 'tool' as const, compaction: { cutAt: F } };
 	const observed = async (options: Parameters<typeof scenario>[0]) => {
 		const asked: string[] = [];
@@ -202,7 +202,7 @@ test('cutAt 0.6, Pi\'s own threshold ask: below the lean band it is declined, fr
 		return { ...r, asked };
 	};
 	// Below the lean band: Pi asks, the compactor declines (a plain cancel), and nothing else happens.
-	const below = await observed({ ...base, complete: lean - CLEAR });
+	const below = await observed({ ...base, complete: LEAN - CLEAR });
 	expect(below.asked, below.probe).toContain('threshold');
 	expect(below.faults, below.probe).toEqual([]); expect(below.aborts, below.probe).toBe(0); expect(below.cuts, below.probe).toBe(0);
 	expect(below.requests, below.probe).toBe(2);
@@ -210,8 +210,8 @@ test('cutAt 0.6, Pi\'s own threshold ask: below the lean band it is declined, fr
 	// At the first token of the lean band: the compactor's own trigger (the host view grows before the boundary) and Pi's call (it grows just
 	// after the boundary's decision, so only Pi's later call sees all of it) make the same cut, down to the arithmetic it reserved. The two
 	// conversations are built to the same size from differently sized tool results, so the size left may differ by a few tokens of rounding.
-	const own = await observed({ ...base, complete: lean, afterDecision: (index, api) => { if (index === 0) api.growHost(GROWTH); } });
-	const pi = await observed({ ...base, complete: lean - GROWTH, fresh: base.fresh - GROWTH, afterDecision: (index, api) => { if (index === 1) api.growHost(GROWTH); } });
+	const own = await observed({ ...base, complete: LEAN, afterDecision: (index, api) => { if (index === 0) api.growHost(GROWTH); } });
+	const pi = await observed({ ...base, complete: LEAN - GROWTH, fresh: base.fresh - GROWTH, afterDecision: (index, api) => { if (index === 1) api.growHost(GROWTH); } });
 	const probe = JSON.stringify({ own: own.probe, pi: pi.probe });
 	expect(pi.asked, probe).toContain('threshold');
 	for (const r of [own, pi]) { expect(r.faults, r.probe).toEqual([]); expect(r.aborts, r.probe).toBe(0); expect(r.requests, r.probe).toBe(2); for (const guarded of r.guard) expect(guarded, r.probe).toBeLessThan(ROOM); }

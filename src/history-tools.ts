@@ -14,9 +14,13 @@ export function historyToolNames(pi: ExtensionAPI, names: readonly string[], ena
     return [...names, ...["tuck_recall"].filter(name => registered.has(name) && !names.includes(name))];
 }
 
+const setIfChanged = (pi: ExtensionAPI, current: readonly string[], next: string[]): void => {
+    if (current.length !== next.length || current.some((name, index) => name !== next[index])) pi.setActiveTools(next);
+};
+
 export function applyHistoryTools(pi: ExtensionAPI, enabled: boolean): void {
     const current = pi.getActiveTools(), next = historyToolNames(pi, current, enabled);
-    if (current.length !== next.length || current.some((name, index) => name !== next[index])) pi.setActiveTools(next);
+    setIfChanged(pi, current, next);
 }
 
 /** Match only our part of Pi's saved declaration snapshot, so its loop records no activation/removal message. Legacy sessions can
@@ -25,7 +29,7 @@ export function stageHistoryTools(pi: ExtensionAPI, messages: Messages): string[
     const declared = new Set(getCurrentTools(convertToLlm(messages)).map(tool => tool.name));
     const current = pi.getActiveTools();
     const next = historyToolNames(pi, current, true).filter(name => !own(name) || declared.has(name));
-    if (current.length !== next.length || current.some((name, index) => name !== next[index])) pi.setActiveTools(next);
+    setIfChanged(pi, current, next);
     return next;
 }
 

@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { requestReplyFloor, carriesPrompt } from '../src/request-capacity';
 import { drive, MODEL } from './calibration-fixture';
-import { harness, OVERFLOW_TEXT } from './budget-fixture';
+import { harness } from './budget-fixture';
 import { assertNativeToolRounds } from '../src/protocol';
 import { tuck, tuckRecall, tuckObservedDraft } from '../src/tuck';
 import { createRecall } from '../src/recall';

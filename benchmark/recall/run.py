@@ -5,7 +5,6 @@ Steps per recording: questions, pi-tuck 1.0.3 cuts at the same positions, then f
 import argparse
 import shlex
 import subprocess
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
