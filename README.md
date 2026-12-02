@@ -132,6 +132,8 @@ See [Contributing](CONTRIBUTING.md) for stress tests and [the changelog](CHANGEL
 - **128k recall replay.** Completed answer sets at cuts 1–4 supported the registered 3-point margin against Pi's summaries and kept messages. The scoring excluded 52 of 95 pi-tuck sets that aborted. [Retention results](benchmark/RESULTS-MAIN.md)
 - **32k live run.** pi-tuck 1.0.5 resolved 120 of 150 tasks versus Pi's 94 and observation masking's 117. The one-sided 95% lower bounds were +10.7 and −2.7 points, respectively. pi-tuck recorded one dead task against a target of zero. [32k results](benchmark/RESULTS-32K-ACCEPT.md)
 
+Tested so far: Qwen3.8 Flash Next (local) at a 128k window, DeepSeek V4.1 Flash at a 32k window, and a local model at 272k and 230k windows in the [72-hour run](docs/case-study-long-run.md). Other models and windows have not been measured.
+
 The [benchmark index](benchmark/README.md) records the models, versions, plans, and scope of each result.
 
 ## Author
