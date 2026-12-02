@@ -12,7 +12,7 @@ import { exportSource } from "./source-export.js";
 import { isDeepStrictEqual } from "node:util";
 import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
 import { projectedMessages } from "./omissions.js";
-import { applyClips, clipBudgets, clipFor, type Clip } from "./clip.js";
+import { asSent, clipBudgets, clipFor, type Clip } from "./clip.js";
 import { DEFAULT_CUT_AT, TRIGGER_MARGIN_FRACTION, bandOf, chooseCut, conversationTokens, gateCut, incomingEventTokens, incomingTokens, planningReserve, projectedConversationTokens, systemPart, validCutAt,
     type AgentMessage, type Decision, type Messages, type Plan, type Target } from "./budget.js";
 import { getCurrentSystemMessage, isContextOverflow, normalizeContext, type ImageContent, type ToolResultMessage } from "@earendil-works/pi-ai";
@@ -526,10 +526,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     const fits = (tokens: number, limit: number, ctx: ExtensionContext) => corrected(tokens, ctx) < limit;
     // The saved conversation and a cut's quantities are counted by the one function the guard counts with (strict, as the context hook is).
-    const measureFor = (ctx: ExtensionContext) => (messages: Messages) => projectedConversationTokens(applyClips(messages, clips()), ctx, options.recallPolicy);
+    const measureFor = (ctx: ExtensionContext) => (messages: Messages) => projectedConversationTokens(asSent(messages, clips()), ctx, options.recallPolicy);
     // The planner counts with the same function, and also prices a single message.
     const plannerMeasureFor = (ctx: ExtensionContext) => Object.assign(measureFor(ctx),
-        { messageTokens: (message: Messages[number]) => conversationTokens(applyClips([message], clips())) });
+        { messageTokens: (message: Messages[number]) => conversationTokens(asSent([message], clips())) });
     const hostMessages = (ctx: ExtensionContext) => options.hostMessages?.(ctx) ?? [];
     const toolShapes = (names: Iterable<string>) => {
         const selected = new Set(names);
@@ -577,7 +577,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const saved = messages.some(message => message.role === "system") ? messages :
             [{ role: "system" as const, content: prompt, toolsAdded: shapes, timestamp: 0 }, ...messages];
         const declared = enabled ? historyToolDeclarations(saved, shapes, true) : saved;
-        return applyClips([...host, ...(enabled ? projectedMessages(declared, ctx, options.recallPolicy) : declared), ...incoming], clips());
+        return asSent([...host, ...(enabled ? projectedMessages(declared, ctx, options.recallPolicy) : declared), ...incoming], clips());
     };
     const clampAboveRoom = <D extends object>(decision: Decision<D>, ctx: ExtensionContext, room: number, target: number,
         total: (decision: Decision<D>) => number, project: (decision: Decision<D>) => Messages, replan: (target: number) => Decision<D>, deepest: () => Decision<D>): Decision<D> => {
@@ -1271,7 +1271,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         }
     });
     const projectContext = (messages: Messages, ctx: ExtensionContext, enabled = historyToolsEnabled(ctx)) =>
-        applyClips(enabled ? projectedMessages(messages, ctx, options.recallPolicy) : messages, clips());
+        asSent(enabled ? projectedMessages(messages, ctx, options.recallPolicy) : messages, clips());
     // Replace only the saved conversation, preserving other handlers' surrounding messages. At the final guard the saved side is already
     // projected. Replay system state as Pi does after a changed `context` result, so interleaved prompt/tool updates survive the cut too.
     const cutRequest = (messages: Messages, ctx: ExtensionContext, saved = ctx.sessionManager.buildSessionProjection().messages,
@@ -1347,7 +1347,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             if (!active()) return;
             run?.prompt?.id(ctx.sessionManager.getBranch());
             // Before a cut, Pi owns the whole request, including its object identities and system-message serialization.
-            if (!historyToolsEnabled(ctx)) return clips().size ? { messages: applyClips(event.messages, clips()) } : undefined;
+            if (!historyToolsEnabled(ctx)) { const sent = asSent(event.messages, clips()); return sent === event.messages ? undefined : { messages: sent }; }
             access();
             return { messages: projectContext(view(ctx).pending ? cutRequest(event.messages, ctx) : event.messages, ctx) };
         } catch (error) { try { fail(error, ctx); } finally { return historyToolsEnabled(ctx) ? { messages: [] } : undefined; } }

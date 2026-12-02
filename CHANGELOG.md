@@ -3,6 +3,15 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.14.1]
+
+### Fixed
+
+- Replayed reasoning: when a model's earlier plain reasoning, which Pi sends back with each request, repeats one symbol five or more times in
+  a row (a row of check marks, for example), each such row now goes out once. Signed reasoning, replies, tool results and the recorded session
+  are unchanged, and sessions without such rows send the same requests as before. In one long local session this took about 12,000 characters
+  off every request.
+
 ## [1.14.0]
 
 ### Changed

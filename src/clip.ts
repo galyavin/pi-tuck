@@ -58,7 +58,26 @@ export function clipFor(results: readonly ToolResultMessage[], entryIdOf: (toolC
     return clips;
 }
 
-/** The messages with each clipped result replaced; the same array when nothing is clipped. */
-export const applyClips = <M extends { role: string }>(messages: M[], clips: ReadonlyMap<string, Clip>): M[] => !clips.size ? messages
-    : messages.map(message => message.role === "toolResult" && clips.has((message as unknown as ToolResultMessage).toolCallId)
-        ? { ...message, content: clips.get((message as unknown as ToolResultMessage).toolCallId)!.content } : message);
+/** A non-ASCII symbol (one or two characters, such as a check mark) said five or more times in a row, with only spaces or tabs between;
+ * fewer can be emphasis ("✓✓✓ match"). */
+const RUN = /([^\s\p{L}\p{N}\p{ASCII}]{1,2})(?:[ \t]*\1){4,}/u;
+/** Thinking that Chat Completions replays as plain text in this field (pi-ai openai-completions); signed thinking must be sent back as recorded. */
+const PLAIN_REASONING = new Set(["reasoning_content", "reasoning", "reasoning_text"]);
+type Block = { type: string; thinking?: string; thinkingSignature?: string };
+const runIn = (block: Block) => block.type === "thinking" && PLAIN_REASONING.has(block.thinkingSignature ?? "") && RUN.test(block.thinking ?? "");
+
+/** The messages as a request carries them: each clipped result replaced, and in replayed plain thinking each run of one repeated symbol
+ * said once. A model that falls into such a run reads it back on every later request and tends to repeat it at greater length.
+ * The same array when nothing changes. */
+export const asSent = <M extends { role: string }>(messages: M[], clips: ReadonlyMap<string, Clip>): M[] => {
+    if (!clips.size && !messages.some(message => message.role === "assistant" && (message as { content?: unknown }).content instanceof Array &&
+        ((message as unknown as { content: Block[] }).content).some(runIn))) return messages;
+    return messages.map(message => {
+        if (message.role === "toolResult" && clips.has((message as unknown as ToolResultMessage).toolCallId))
+            return { ...message, content: clips.get((message as unknown as ToolResultMessage).toolCallId)!.content };
+        const content = (message as { content?: unknown }).content;
+        if (message.role !== "assistant" || !(content instanceof Array) || !(content as Block[]).some(runIn)) return message;
+        return { ...message, content: (content as Block[]).map(block => runIn(block)
+            ? { ...block, thinking: block.thinking!.replace(new RegExp(RUN.source, "gu"), "$1") } : block) };
+    });
+};
