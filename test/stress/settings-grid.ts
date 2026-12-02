@@ -1008,11 +1008,13 @@ function record(cell: Cell, rule: Rule, message: string, params: Record<string, 
  if (cell.why && thinkingNames.has(cell.name) && params.prompt === 1 && (rule === 'notice' || rule === 'refusal')) {
   acceptedFindings.push({ cell: cell.name, rule, why: cell.why }); return;
  }
- // Accepted by the owner (2026-11-10) as not worse in effect than native: 101 cuts in 201 requests (50.25 per 100) freeing a mean of 3,390 tokens,
- // against plain Pi's 47.26 per 100 freeing 3,269, which also makes 96 summary-model calls (297 model requests against 201) and overflowed once.
- // The acceptance holds only while the cell stays there: more cuts or smaller ones fail again.
- if (cell.name === usefulCellName && rule === 'useful-cut' && Number(params.measuredCuts) <= 105 && Number(params.meanFreed) >= 3_200) {
-  acceptedFindings.push({ cell: cell.name, rule, why: 'owner-accepted: not worse in effect than native (50.25 vs 47.26 cuts per 100 requests, fewer model calls overall)' }); return;
+ // Accepted by the owner (2026-11-10, re-accepted 2026-12-02) as not worse in effect than native. Since 1.13.0 the tool round that crosses the
+ // tail size rides in the summary, which costs this cell one cut and 12 tokens a cut (100 cuts at a mean of 3,207 without it): 101 cuts in 201
+ // requests freeing a mean of 3,195 tokens, 322.7k in all, with no summary-model calls and no overflow, against plain Pi's 95 cuts freeing a mean of
+ // 3,269 (310.6k), which also makes 96 summary-model calls and overflowed once. The acceptance holds only while the cell stays there: more cuts or
+ // smaller ones fail again.
+ if (cell.name === usefulCellName && rule === 'useful-cut' && Number(params.measuredCuts) <= 105 && Number(params.meanFreed) >= 3_150) {
+  acceptedFindings.push({ cell: cell.name, rule, why: 'owner-accepted: not worse in effect than native (322.7k vs 310.6k tokens freed, no model calls against 96)' }); return;
  }
  failures.push({ cell: cell.name, rule, message, params: { api: cell.api ?? DEFAULT_API, ...params } });
  if (failures.length <= 60) report(`FAIL [${rule}] ${cell.name}: ${message}`);
