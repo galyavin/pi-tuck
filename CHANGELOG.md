@@ -3,6 +3,18 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.13.0]
+
+### Changed
+
+- Kept tail after a cut: when the tool round just older than the kept turns would leave the kept tail short (a large read, command
+  output or file write that does not fit the tail), the summary now carries that round in a closing "Kept-round" section: its calls
+  and their text results, within two thirds of a quarter of the summary room. Parts that do not fit are clipped to their head and
+  tail with a `tuck_recall` locator for the rest, call arguments included. On recorded sessions, cuts whose kept context falls below
+  80% of the tail size went from 59 to 11 of 9,272. The 11 that remain: 5 at a 48k window, where the summary share cannot hold a
+  full tail; 4 where the crossing round is mostly the model's thinking, which is not carried; 1 where the entry before the kept turns
+  records no tokens; 1 where the newest entry is a length-stopped reply that the cut drops.
+
 ## [1.12.1]
 
 ### Fixed

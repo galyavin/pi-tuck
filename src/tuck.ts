@@ -7,7 +7,7 @@ import { carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
 import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
 import { MAX_ACTION_LINES, MAX_LEDGER_LINES, actionItems, actionRecords, ledgerItems, ledgerRecords } from "./ledger.js";
-import { keptReadCandidates, promptOutputCandidates } from "./kept-reads.js";
+import { crossingRoundRecord, keptReadCandidates, promptOutputCandidates } from "./kept-reads.js";
 import { workingSetCandidates, type WorkingFile } from "./working-set.js";
 import { keptSearchCandidates } from "./kept-searches.js";
 import { clipText } from "./clip.js";
@@ -226,7 +226,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     }
     for (let at = branch.length - 1; at >= 0; at--) native[at] += native[at + 1]!;
     const nativeAt = (boundary: number) => boundary === entries.length ? 0 : native[rawPositions.get(entries[boundary]!.id)!]!;
-    const tailTokens = carriedTailTokens(nativeAt(preferredBoundary));
+    const originalBoundary = preferredBoundary, tailTokens = carriedTailTokens(nativeAt(preferredBoundary));
     // Move only the older end, to the newest whole protocol-safe entries
     // within the shared tail size. Required current/fresh native sources
     // stay whole even when their floor exceeds that preferred amount.
@@ -415,7 +415,19 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         return row?.message.role === "user" && isTextOnly(row.message.content);
     }));
     const fixed = [...protectedView.kept, ...ledger], fixedCost = lineCost(fixed);
-    const maxBriefChars = Math.max(0, maxSummaryCharacters - fixedCost - (suffix.length - DIALOGUE_SUFFIX.length));
+    // The tool round the tail boundary passed (the one crossing the tail size) rides in the closing section, so the tail is not left far
+    // below its size. It is paid from the summary, up to what the native tail leaves of that size, and is reserved before the dialogue fills.
+    let crossingRound: TranscriptRecord | undefined;
+    const briefRoom = Math.max(0, maxSummaryCharacters - fixedCost - (suffix.length - DIALOGUE_SUFFIX.length));
+    if (boundary === preferredBoundary && (preferredBoundary > originalBoundary || budgetCut) && boundary < entries.length) {
+        const crossing = entries.slice(0, boundary).findLastIndex(entry => !(entry.type === "message" && entry.message.role === "toolResult"));
+        const tail = crossing < 0 ? 0 : carriedTailTokens(Math.max(nativeAt(originalBoundary), nativeAt(crossing))) - nativeAt(boundary);
+        // Like the working set, at most WORKING_SET_SHARE of what the summary may spend beyond its protected rows: the dialogue keeps the rest.
+        const size = Math.min(tail, Math.floor(WORKING_SET_SHARE * briefRoom / 4));
+        if (size > 0) crossingRound = crossingRoundRecord(entries, boundary, indices, resolvable, size);
+    }
+    const crossingCost = crossingRound ? lineCost([crossingRound]) : 0;
+    const maxBriefChars = briefRoom;
     const compileInput = { messages: sourceRows.map(row => row.message), sourceIndices: sourceRows.map(row => row.index),
         sourceEntryIds: sourceRows.map(row => row.id), sourceTimes: sourceRows.map(row => resolveSourceTime(entries[row.position]!)),
         ranking: { maxBriefChars, mandatorySourceIndices: mandatory } };
@@ -556,7 +568,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     for (const record of candidates) {
         if ((counts.get(record.title!) ?? 0) === 4) continue;
         const extra = lineCost([record]);
-        if (keptResultCost + extra > keptResultCap || price(offer.summary.length + keptResultCost + extra, boundary) > target) continue;
+        if (keptResultCost + extra > keptResultCap || price(offer.summary.length + crossingCost + keptResultCost + extra, boundary) > target) continue;
         keptResults.push(record); keptResultCost += extra;
         counts.set(record.title!, (counts.get(record.title!) ?? 0) + 1);
     }
@@ -572,7 +584,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     for (const item of shownFiles) item.definitions = observations.get(item.path);
     const outputs = new Set<(typeof lists.actions)[number]>(), definitions = new Set<(typeof lists.files)[number]>();
     let observationCost = 0;
-    const fitsObservation = (extra: number) => price(offer.summary.length + observationCost + extra, boundary) <= target;
+    const fitsObservation = (extra: number) => price(offer.summary.length + crossingCost + observationCost + extra, boundary) <= target;
     // Each kind gives way as whole items, oldest first; an oversized newest
     // item cannot promote an older one. Pointer lines need no extra omission.
     for (const item of shownActions) {
@@ -595,7 +607,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     let thinkingCost = 0;
     for (const record of thinkingRecords(entries.slice(0, boundary), indices, openingLength)) {
         const extra = lineCost([record]);
-        if (price(offer.summary.length + thinkingCost + extra, boundary) > target) break;
+        if (price(offer.summary.length + crossingCost + thinkingCost + extra, boundary) > target) break;
         thinking.push(record); thinkingCost += extra;
     }
     if (thinking.length) offer = assemble(compiled.text, boundary);
@@ -662,6 +674,11 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
             else break;
         }
         if (boundary !== compiledBoundary) offer = assemble(compiled.text, boundary);
+    }
+    // Still the preferred boundary (leftover room did not take the round into the native tail): the round rides in the summary instead.
+    if (crossingRound && boundary === preferredBoundary && price(offer.summary.length + crossingCost, boundary) <= target) {
+        keptResults.unshift(crossingRound);
+        offer = assemble(compiled.text, boundary);
     }
     const projection = preview(offer.summary, boundary);
     assertNativeToolRounds(projection);
