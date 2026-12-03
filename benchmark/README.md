@@ -13,10 +13,13 @@ This folder holds the plans, the results and the code behind the numbers in the 
 
 [`RESULTS-MAIN.md`](RESULTS-MAIN.md) is the main run: pi-tuck 1.0.1 against Pi's compaction, 10 chains of 30 tasks, with its plan [`PREREG.md`](PREREG.md) and the addenda [`PREREG-TERRA.md`](PREREG-TERRA.md) and [`PREREG-CLUSTER.md`](PREREG-CLUSTER.md). Read the section "What tests 1a and 1b-Terra compare" in it before the numbers.
 
+[`RESULTS-PRO-NIM.md`](RESULTS-PRO-NIM.md) is the newest paired run: pi-tuck against Pi's compaction on 300 SWE-bench Pro tasks with hosted NVIDIA Nemotron at a 16,384-token room, with its plan [`PREREG-S2-NIM.md`](PREREG-S2-NIM.md).
+
 ## Results
 
 | File | What it records | Build it measured | Status |
 |---|---|---|---|
+| [`RESULTS-PRO-NIM.md`](RESULTS-PRO-NIM.md) | SWE-bench Pro, 300 paired tasks, hosted Nemotron, room 16,384: tasks resolved, lost tasks and an instruction check, each against Pi's compaction | `8cc9925` (package 1.2.0, merged as `33daccf`); carried to `b818c7f` by replay identity | Current. Registered readout of 2026-11-19, all three bars met |
 | [`RESULTS-MAIN.md`](RESULTS-MAIN.md) | The main run: retention, tasks resolved, cut time and tokens, each against Pi's compaction | pi-tuck 1.0.1 | Current. Final numbers of that run |
 | [`RESULTS-INTERIM.md`](RESULTS-INTERIM.md) | Cut time and context carried, from the first five chains, while the main run was still going | pi-tuck 1.0.1 | Superseded by `RESULTS-MAIN.md` |
 | [`RESULTS-32K-ACCEPT.md`](RESULTS-32K-ACCEPT.md) | The 32k live suite and the acceptance test of the oversize-result fix | the 1.0.5 code (`aa30824`) | Corrected in place on 2026-11-01; current as corrected |
@@ -71,6 +74,7 @@ Notes:
 | File | What it plans | Where the result is |
 |---|---|---|
 | [`PREREG.md`](PREREG.md) | The main run | `RESULTS-MAIN.md` |
+| [`PREREG-S2-NIM.md`](PREREG-S2-NIM.md) | The SWE-bench Pro run on hosted Nemotron, with Amendments 1 to 24. It refers to a companion plan for the local server that is not in this folder; the instruction check it borrows from that plan is described in the result file | `RESULTS-PRO-NIM.md` |
 | [`PREREG-TERRA.md`](PREREG-TERRA.md) | Replaces the frontier comparator of the main run | `RESULTS-MAIN.md` |
 | [`PREREG-CLUSTER.md`](PREREG-CLUSTER.md) | A second bound, clustered by chain, beside the registered one | `RESULTS-MAIN.md` |
 | [`PREREG-ABORTCHECK.md`](PREREG-ABORTCHECK.md) | A check of why some answer sets of the main replay ended in an abort | The section "Answer sets lost to aborts in the recall arms" of `RESULTS-MAIN.md` |
