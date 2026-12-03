@@ -13,13 +13,14 @@ This folder holds the plans, the results and the code behind the numbers in the 
 
 [`RESULTS-MAIN.md`](RESULTS-MAIN.md) is the main run: pi-tuck 1.0.1 against Pi's compaction, 10 chains of 30 tasks, with its plan [`PREREG.md`](PREREG.md) and the addenda [`PREREG-TERRA.md`](PREREG-TERRA.md) and [`PREREG-CLUSTER.md`](PREREG-CLUSTER.md). Read the section "What tests 1a and 1b-Terra compare" in it before the numbers.
 
-[`RESULTS-PRO-NIM.md`](RESULTS-PRO-NIM.md) is the newest paired run: pi-tuck against Pi's compaction on 300 SWE-bench Pro tasks with hosted NVIDIA Nemotron at a 16,384-token room, with its plan [`PREREG-S2-NIM.md`](PREREG-S2-NIM.md).
+[`RESULTS-PRO-NIM.md`](RESULTS-PRO-NIM.md) is the largest paired run: pi-tuck against Pi's compaction on 300 SWE-bench Pro tasks with hosted NVIDIA Nemotron at a 16,384-token room, with its plan [`PREREG-S2-NIM.md`](PREREG-S2-NIM.md). [`RESULTS-AGED.md`](RESULTS-AGED.md) is the newest: 97 tasks on the same model, each starting near a full 272k window, with tokens per solved task.
 
 ## Results
 
 | File | What it records | Build it measured | Status |
 |---|---|---|---|
 | [`RESULTS-PRO-NIM.md`](RESULTS-PRO-NIM.md) | SWE-bench Pro, 300 paired tasks, hosted Nemotron, room 16,384: tasks resolved, lost tasks and an instruction check, each against Pi's compaction | `8cc9925` (package 1.2.0, merged as `33daccf`); carried to `b818c7f` by replay identity | Current. Registered readout of 2026-11-19, all three bars met |
+| [`RESULTS-AGED.md`](RESULTS-AGED.md) | SWE-bench Pro, 97 paired tasks, hosted Nemotron, window 272k, each run starting from a 241k-token history: tokens per solved task, tasks solved, lost tasks, refusals, confident wrong finishes and an instruction check, each against Pi's compaction | pi-tuck 1.10.2 (`f1ab8a7`) | Current. Registered readout of 2026-12-01: five of six bars met, the instruction-kept bar missed |
 | [`RESULTS-MAIN.md`](RESULTS-MAIN.md) | The main run: retention, tasks resolved, cut time and tokens, each against Pi's compaction | pi-tuck 1.0.1 | Current. Final numbers of that run |
 | [`RESULTS-INTERIM.md`](RESULTS-INTERIM.md) | Cut time and context carried, from the first five chains, while the main run was still going | pi-tuck 1.0.1 | Superseded by `RESULTS-MAIN.md` |
 | [`RESULTS-32K-ACCEPT.md`](RESULTS-32K-ACCEPT.md) | The 32k live suite and the acceptance test of the oversize-result fix | the 1.0.5 code (`aa30824`) | Corrected in place on 2026-11-01; current as corrected |
