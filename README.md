@@ -1,140 +1,66 @@
 # pi-tuck
 
-pi-tuck is an extension for [Pi](https://pi.dev). It builds deterministic compaction summaries from the saved session without calling a model. After a cut, the agent can look up original text and tool results on the current branch.
-
-## Install
-
-Use Pi 1.2.0 or later and Node.js 22.19.0 or later on macOS, Linux, or Windows.
+Compaction for [Pi](https://pi.dev) that calls no model. When the context fills, Pi's own compaction asks a model to write a summary. On a local model that takes minutes, and it can fail. pi-tuck builds the summary from the saved session in a fraction of a second. After the cut, the agent can look up anything the cut removed.
 
 ```sh
 pi install npm:pi-tuck
 ```
 
-Start a new Pi process after installing or updating. pi-tuck handles automatic compaction and `/compact` by default. Run `/tuck` to see the loaded version, cut history, and active cut policy.
+## Results
 
-This README describes pi-tuck 1.14.1. To pin a published release, use a versioned source such as `pi install npm:pi-tuck@1.14.1` or `pi install git:github.com/galyavin/pi-tuck@v1.14.1`. To uninstall, run `pi remove` with the source you installed.
+Each result names the pi-tuck version it measured. Plans and full results are in [benchmark/](benchmark/README.md).
 
-## Compaction and recall
+### Cuts in a fraction of a second
 
-A cut replaces older turns in the model's context with a summary while keeping the original entries in the session. The summary prioritizes the current prompt, recent turns, excerpts from earlier prompts, and pointers to files and tool actions. It carries the output of a command a prompt told the agent to run, the newest four and at most 8,000 characters in all, since an agent driven by messages gets its tasks that way. When a prompt gives the command after "Run:" (such as "Run: telex read NAME"), every later run of that command counts too: the newest output always rides, clipped with a `tuck_recall` locator if it is too large, and older ones follow within one allowance (at most 16,000 characters or a quarter of the summary room) that the user's messages also count against. When the tool round just before the kept turns is too large to keep with them, the summary carries it, clipped where needed, with a `tuck_recall` locator for each clipped part. It can also carry recent reads and searches when the session records no action that could have changed their files. The recorded text is historical evidence about the session. Re-read a file before editing it.
+The median cut took 0.081 s. Pi's compaction took 235 s with a local model writing the summary, and 53 s with GPT-6.1 Terra (pi-tuck 1.0.1, 128k window). Every version since still cuts without a model call. [Results](benchmark/RESULTS-MAIN.md)
 
-Files the agent has read more than once are carried whole after the summary, most-read first, as far as a share of the summary allows. A file is carried only when its last read covered the whole file and the file on disk still holds exactly that text; the agent can edit from a carried copy without re-reading it. When a session's cuts keep dropping files the agent then reads again unchanged, pi-tuck moves its trim point later, to native Pi's (the larger of the room and `keepRecentTokens`), while keeping room for the next reply. Cuts still trim to the usual size.
+### Agents solve as many tasks or more
 
-Once a session has trimmed and grown for a few requests, pi-tuck can move its trim point earlier, to the line that balances the cost of a trim (the summary and the re-reads that follow) against the cost of carrying a larger context on every request. At large windows this means more, smaller trims and smaller requests; it never trims later than the default line, and a lean trim must free at least a quarter of the conversation it replaces. Each summary begins with the previous summary's dialogue, unchanged, and adds what was trimmed since, so consecutive summaries share a prefix a provider's prompt cache can serve. `/tuck` names the line in use: the default, the lean line, or native Pi's line.
+- **SWE-bench Pro, 300 tasks, hosted Nemotron:** 207 solved against 191 with Pi's compaction, ahead with 95% confidence (pi-tuck 1.2.0). [Results](benchmark/RESULTS-PRO-NIM.md)
+- **32k window, 150 tasks:** 120 solved against 94, ahead with 95% confidence (pi-tuck 1.0.5). [Results](benchmark/RESULTS-32K-ACCEPT.md)
 
-When pi-tuck is active, `tuck_recall` becomes available after a cut on the current branch. Use a keyword query to locate a passage.
+### Built for long sessions
 
-```json
-{ "query": "retry token refresh" }
-```
+Three agents worked for 72 hours on one local model with a 272k window (later 230k): 4,877 requests and 23 cuts. Every agent kept working after every cut. [Case study](docs/case-study-long-run.md)
 
-Read the original by the hit's `entryId`, or use `{"index": 212}` to follow a `#212` reference in the summary. Pass a search result's `next` value as `continuation` to get the next page. Page long sources with `offset` and `limit` in UTF-16 characters. Use `outputPath` with an `entryId` or `index` to export eligible text through Pi's `write` tool. Recall excludes hidden reasoning and system records.
+### Now measuring
 
-| Command | Purpose |
-|---|---|
-| `/compact` | Request a cut. pi-tuck builds the summary from the session and ignores any appended instructions. |
-| `/tuck` | Inspect the loaded version, saved trims, and trim point. |
-| `/tuck-incident on\|next\|off\|status` | Control diagnostic recording. The default directory is `~/.local/state/pi-tuck-incidents`. |
+Long sessions on pi-tuck 1.12, including tokens per solved task. Results will appear here.
 
-Pi-tuck needs a supported Pi version and a nonvirtual model with a valid context window. Setting `"compaction": { "enabled": false }` in Pi's settings disables automatic compaction and makes pi-tuck stand down, including for `/compact` and recall. `/tuck` reports why a loaded compactor is standing down. Capacity notices go to stderr in headless runs.
+## Use
 
-## Long runs
+Needs Pi 1.2.0 or later and Node.js 22.19.0 or later, on macOS, Linux or Windows. Start a new Pi process after you install or update. No settings are needed: pi-tuck reads the window and limits from Pi's model configuration.
 
-Three Pi agents worked for 72 hours on a hard research codebase, on one local model with a 272k window (later 230k). That came to 4,877 model requests and over 560M tokens of context.
+- Pi's automatic compaction and `/compact` use pi-tuck.
+- `/tuck` shows the loaded version, past cuts and where the next cut will happen.
+- After a cut, the agent gets a `tuck_recall` tool. It finds and reads the original text and tool output, for example `{ "query": "retry token refresh" }`.
+- pi-tuck replaces Pi's footer with a bar that fills toward the next cut. Set `"footer": false` in `pi-tuck.json` to keep Pi's footer.
+- `/tuck-incident next` records the next cut for a bug report.
 
-Each time an agent filled its window, pi-tuck cut it back with no model call: 23 times in all. After a cut, pi-tuck kept about 20k tokens of conversation; with the system prompt and tools, the context was about 40k. Every agent kept working after every cut.
+To pin a release, add its version: `pi install npm:pi-tuck@<version>` (see [Releases](https://github.com/galyavin/pi-tuck/releases)). To uninstall, run `pi remove npm:pi-tuck`. To turn it off without uninstalling, set `"compaction": { "enabled": false }` in Pi's settings.
 
-The run showed us a few rough edges; the [case study](docs/case-study-long-run.md) lists each one and what changed. We keep watching long runs like this one.
+## How it works
 
-## Footer
+- A cut replaces older turns in the model's context with a summary. The full session stays saved.
+- The summary keeps the current prompt, the first prompt, recent turns, the newest output of commands a prompt told the agent to run, and pointers to files and tool actions.
+- Files the agent read more than once ride whole after the summary, if the file on disk still matches.
+- At large windows, pi-tuck trims earlier and smaller when that costs less overall. Each summary starts with the previous summary's dialogue unchanged, so a provider's prompt cache can serve that part again.
+- When a reply spends its whole output on thinking, pi-tuck makes room and asks the model to act.
 
-In Pi's terminal UI, pi-tuck replaces Pi's footer. Under the folder and git branch, the bar fills toward pi-tuck's trim point, the number `/tuck` reports: a full bar means pi-tuck trims. Next to it are the context size and the trim point, the trim count once pi-tuck has trimmed, the cost when it is above $0, and the model with its thinking level. Other extensions' statuses stay below. The bar turns yellow at 85% of the trim point. A narrow terminal shows only the bar and the two sizes. Right after a trim, before the next reply, the size is the trim's own estimate, shown with `~`. When pi-tuck is not trimming for the model, the line shows the context against the window. `/tuck` shows the trim history.
+Settings, recall options, the footer, small windows and use from code: [reference](docs/reference.md).
 
-```text
-~/repo (main)
-context ████████░░ 19k of 24k · 2 trims                             main · xhigh
-```
+## Limits
 
-When pi-tuck stops a request or a reply ends at its length limit, the notice suggests `/tuck-incident next` to record the next trim for a bug report.
-
-## Model config check
-
-Once per Pi start, in the background, pi-tuck reads the server's own model list (`{baseUrl}/models`, with Pi's auth for that provider) for the session's model, when that model's provider is defined in Pi's `models.json`. It compares the context window (`max_model_len`, `context_length`, `context_window` or `n_ctx`; never the training length `n_ctx_train`) and the thinking levels (`reasoning.efforts`, matched only by identical names) with `models.json`. In the terminal UI each difference is a yes/no question; yes backs up `models.json` next to it with the date in the name and changes only those fields (restart Pi to use them), and no is remembered in `pi-tuck.json` until the server reports a different value. A `models.json` with comments is not rewritten; pi-tuck shows the exact edit instead. Without a UI, nothing is printed: the findings go to the session and to `/tuck`. Tested with a server whose `/v1/models` entry reports `max_model_len` and `reasoning.efforts`; other servers, including llama.cpp's, are not verified yet.
-
-## Settings
-
-Optional settings go in `pi-tuck.json` in Pi's agent directory (`~/.pi/agent` by default, or `PI_CODING_AGENT_DIR`). Restart Pi to apply changes. The input room starts at the model's context window minus Pi's `compaction.reserveTokens`. Invalid JSON uses defaults. An invalid field uses its own default, with a notice when compaction is active.
-
-- **`cutAt`** is a fraction above 0 and at most 1. By default pi-tuck cuts at the room, less a 2% margin. An explicit value fixes a fraction of the room, subject to the same margin even at `1`.
-- **`cacheSensitiveModels`** lists exact `provider/model` identifiers. For these models, the cut point is the full room, taking precedence over `cutAt`. This delays early cuts that would discard a reusable prompt prefix. It also turns off the lean line for these models. The lean line is also off, with no setting, for a model whose `models.json` input and cache-read prices are both 0 (a free or local model), where a carried token costs nothing.
-- **`footer`** set to `false` keeps Pi's own footer.
-- **`llamaContinuation`** opts one reasoning model into a single extra request after a thinking-only response exhausts the full configured output allowance. In Pi's `models.json`, configure that model on a llama.cpp provider using the `openai-completions` API. Verify that the runtime and template support `continue_final_message: "reasoning_content"` and report reused prompt tokens through `prompt_progress`. Pi-tuck requires the first cache report to match the prefix within 15 seconds. The positive integer `extraTokens` caps the additional allowance within the remaining context. The positive integer `deadlineMs` covers both requests.
-
-```json
-{
-  "cacheSensitiveModels": ["my-provider/my-model"],
-  "llamaContinuation": {
-    "model": "my-provider/my-model",
-    "extraTokens": 4096,
-    "deadlineMs": 5400000
-  }
-}
-```
-
-## Output exhaustion and small windows
-
-- Pi-tuck preserves thinking-only stops in session history. At the model's full output allowance, it reports exhaustion if the reply remains unfinished. Below that allowance, it retries once, re-armed as Pi's overflow recovery is. After any length stop on the branch, pi-tuck trims so the next reply gets twice that stop's output (at most `maxTokens` and half the window). When such a stop is not retried, pi-tuck queues one more user turn asking the model to act: "Your last reply used the whole output budget on thinking. Act now: make the next tool call or give the answer, with brief reasoning." The stopped reply stays saved but leaves that request's context. On a Chat Completions model, that request alone goes out at the lowest thinking effort the server lists (pi-tuck reads the list at session start) and with at most 20,480 output tokens; a stop at that cap counts as a full-cap stop. At most two such turns go out in a row until a reply finishes, and only when the request fits and no message is already queued; if the second also stops, the notice below stands. A stop at the full `maxTokens` while still thinking names the setting and `models.json`; a lower thinking level usually helps more than a bigger cap. On a Chat Completions reasoning model, every other request asks for at most twice the largest reply this model has written on the branch (finished or length-stopped), at least 32,768 tokens and never more than `maxTokens` or what Pi sends, so a large `maxTokens` needs no hand-set lower value; a thinking-only stop at that cap takes the act-now path above, and its output raises the next cap. The continuation model (`llamaContinuation`) keeps its configured cap. When Pi sends a thinking level only inside the chat template arguments and the server lists thinking levels, pi-tuck also sends it at the top level, so no per-level sampling setting is needed.
-- Pi-tuck uses the context window declared in Pi's model configuration. A length stop alone does not establish a smaller window. If the server has a smaller effective limit, set that limit in Pi's model configuration.
-- Pi's compaction reserve sets the cut target. For larger requests, pi-tuck estimates reply needs from observed output on the current branch for the active model, bounded by the reserve and model output limit. A cut above the room aims to leave 3,584 reply tokens within those bounds; where no cut can, the request goes out as before. If cuts cannot leave enough room for the protected prompt and a reply, try a shorter prompt, fewer tools, or a larger window. Pi-tuck's checks use estimates. Pi handles recognized provider overflows, and silent truncation can go undetected.
-
-When using OpenRouter, you can pin an upstream in Pi's `models.json` if upstreams count context differently.
-
-```json
-{ "providers": { "openrouter": { "compat": { "openRouterRouting": { "only": ["your-upstream"], "allow_fallbacks": false } } } } }
-```
-
-See [Small windows](docs/small-windows.md) for the current budgeting policy and the [proposed Pi request contract](docs/pi-request-boundary.md) for the limits on final request admission and retry coordination.
-
-## Use from code
-
-Hosts that embed Pi through its SDK can import the compactor directly.
-
-```ts
-import { installCompaction } from "pi-tuck";
-
-const handle = await installCompaction(pi);
-```
-
-Use `hostMessages` for context the host injects, `requestReserve` for a host reply budget, and `recallPolicy` to restrict recall. Set `responseExact: true` in the reserve result to use the declared value. By default a host reserve is at least the model's configured output limit. Call `await handle.close()` before disposing the session to stop the incident recorder. [SDK options](src/compaction.ts)
+- Results so far come from SWE-bench-style tasks and one long research run, on Qwen3.8 Flash Next (local, 128k window), DeepSeek V4.1 Flash (32k window), hosted Nemotron (16k room) and a local model (272k and 230k windows). Other models and windows are not measured yet.
+- pi-tuck uses the context window set in Pi's model configuration. If your server's real limit is smaller, set it there.
 
 ## Development
 
-From the repository root, install the locked dependencies and run the checks.
-
 ```sh
-npm ci
-npm run build
-npm run check
-npm test
+npm ci && npm run build && npm run check && npm test
 ```
 
-The build emits the SDK in `dist/` and refreshes the tracked `src/build-id.ts`. Include the refreshed ID when committing changes to `index.ts` or `src/`. To run one file, use `npm test -- test/llama-continuation.test.ts`. To load this checkout for one Pi invocation, run `pi --no-extensions -e ./index.ts` from the repository root.
-
-- The extension entry point reads settings and registers the optional provider adapter. [Entry point](index.ts) · [Continuation adapter](src/llama-continuation.ts)
-- Session hooks plan cuts for Pi to commit. [Compaction hooks](src/compaction.ts) · [Reply budgeting and Pi's clamp](src/request-capacity.ts)
-- The summary compiler renders the cut. Recall reads eligible source entries from the branch. [Summary compiler](src/tuck.ts) · [Recall](src/recall.ts)
-
-See [Contributing](CONTRIBUTING.md) for stress tests and [the changelog](CHANGELOG.md) for release changes.
-
-## Benchmarks
-
-- **128k live run.** pi-tuck 1.0.1 resolved 258 of 300 SWE-bench Verified tasks versus Pi's 251. Median completed cuts took 0.081 s (an upper bound from session timestamps) versus 235.3 s with a local summarizer. The one-sided 95% lower bound on the resolution difference fell from +0.3 to −0.4 points when the chain with 44 Pi compaction failures was excluded. [128k results](benchmark/RESULTS-MAIN.md)
-- **128k recall replay.** Completed answer sets at cuts 1–4 supported the registered 3-point margin against Pi's summaries and kept messages. The scoring excluded 52 of 95 pi-tuck sets that aborted. [Retention results](benchmark/RESULTS-MAIN.md)
-- **32k live run.** pi-tuck 1.0.5 resolved 120 of 150 tasks versus Pi's 94 and observation masking's 117. The one-sided 95% lower bounds were +10.7 and −2.7 points, respectively. pi-tuck recorded one dead task against a target of zero. [32k results](benchmark/RESULTS-32K-ACCEPT.md)
-
-Tested so far: Qwen3.8 Flash Next (local) at a 128k window, DeepSeek V4.1 Flash at a 32k window, and a local model at 272k and 230k windows in the [72-hour run](docs/case-study-long-run.md). Other models and windows have not been measured.
-
-The [benchmark index](benchmark/README.md) records the models, versions, plans, and scope of each result.
+See [Contributing](CONTRIBUTING.md) and the [changelog](CHANGELOG.md).
 
 ## Author
 
