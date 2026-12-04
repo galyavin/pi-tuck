@@ -40,8 +40,11 @@ export function leanInputs(branch: readonly SessionEntry[]): LeanInputs {
  * Undefined until the branch has a cut with a measured reply after it and LEAN_MIN_SAMPLES growth samples with a positive mean.
  */
 export function leanLine(branch: readonly SessionEntry[], outputPrice = 0): number | undefined {
-	const { kept, growth, rereads, output, samples, cuts } = leanInputs(branch);
+	const inputs = leanInputs(branch), { kept, growth, rereads, samples, cuts } = inputs;
 	if (!cuts || kept <= 0 || samples < LEAN_MIN_SAMPLES || !(growth > 0)) return undefined;
-	const rework = LEAN_REWORK_TURNS * (LEAN_HOLDING * kept + growth + outputPrice * output);
-	return Math.ceil(kept + Math.sqrt(2 * (kept + rereads + rework) * growth / LEAN_HOLDING));
+	return Math.ceil(kept + Math.sqrt(2 * (kept + rereads + leanRework(inputs, outputPrice)) * growth / LEAN_HOLDING));
 }
+
+/** W: the rework one cut causes, in fresh input tokens: LEAN_REWORK_TURNS requests of h·K + δ + output at `outputPrice`. */
+export const leanRework = ({ kept, growth, output }: LeanInputs, outputPrice: number) =>
+	LEAN_REWORK_TURNS * (LEAN_HOLDING * kept + growth + outputPrice * output);

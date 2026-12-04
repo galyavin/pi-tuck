@@ -23,7 +23,7 @@ import { MAX_RECALL_CHARACTERS, MAX_RECALL_ENTRY_ID_CHARACTERS, MAX_RECALL_QUERY
 
 import { tuck, tuckDraft, tuckObservedDraft, tuckRecall } from "./tuck.js";
 import { thrashing } from "./thrash.js";
-import { leanInputs, leanLine } from "./lean.js";
+import { leanInputs, leanLine, leanRework } from "./lean.js";
 import { COLD_CUT_REASON, COLD_HIT_SHARE, hitShare, lastCutWasCold, warmSinceColdCut, type ColdArm } from "./cold-cut.js";
 import { CONTINUATION_CACHE_MISS, LOADED_VERSION, statusText } from "./status.js";
 import { ImageRecallInput, historyImage, historyAround } from "./history-image.js";
@@ -515,9 +515,14 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // cache-read prices both 0, 1.12.0): there a held token costs nothing, so an early cut only spends prefill time.
     const leanLimit = (ctx: ExtensionContext): number | undefined => {
         if (options.cutAt !== undefined || options.requestReserve || !ctx.model || preservePrefix(ctx)) return undefined;
-        const cost = ctx.model.cost;
+        const price = outputPrice(ctx);
+        return price === undefined ? undefined : leanLine(ctx.sessionManager.getBranch(), price);
+    };
+    // The output price as a multiple of the fresh input price; undefined on a free model (input and cache-read prices both 0).
+    const outputPrice = (ctx: ExtensionContext): number | undefined => {
+        const cost = ctx.model?.cost;
         if (!cost?.input && !cost?.cacheRead) return undefined;
-        return leanLine(ctx.sessionManager.getBranch(), cost?.input ? (cost.output ?? 0) / cost.input : 0);
+        return cost?.input ? (cost.output ?? 0) / cost.input : 0;
     };
     // A cut the lean line makes due inside the band is sized by that line, not by the tenth-of-the-room rule for opportunistic cuts.
     const usefulOnlyAt = (total: number, band: number, lean: number | undefined, ctx: ExtensionContext) =>
@@ -1389,16 +1394,17 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         return { saved, report: () => { if (!saved) coldReport = server; }, decide: ({ total, cache }) => coldCut(candidate, total, cache) };
     };
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
-    // the re-reads a cut causes on this branch (R, lean.ts).
+    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (lean.ts). On a free model W is 0.
     const coldCut = (candidate: NonNullable<typeof coldCandidate>, total: number, cache: number): TranscriptContext | undefined => {
         const { ctx, messages, tokens } = candidate;
         if (standDown(ctx) || !active() || failure() || run?.phase !== "admitted" || view(ctx).pending) return undefined;
-        const rereads = leanInputs(ctx.sessionManager.getBranch()).rereads, cold = total - cache;
-        if (!(cold > rereads)) return undefined;
+        const inputs = leanInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
+        const charge = inputs.rereads + (price === undefined ? 0 : leanRework(inputs, price));
+        if (!(cold > charge)) return undefined;
         const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
         const decision = decide(room, band, true);
         const kept = decision.kind === "cut" ? corrected(reducedTokens(project(decision)), ctx) : Infinity;
-        if (decision.kind !== "cut" || !accepts(decision) || !(cold > kept + rereads) ||
+        if (decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
             run.prompt && !carriesPrompt(project(decision), run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
             restoreClips(previousClips);
             return undefined;

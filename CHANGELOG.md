@@ -3,6 +3,14 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.16.1]
+
+### Fixed
+
+- Cold-cache trims on a priced model now also count the rework a trim causes, the same term the lean line counts since 1.16.0: a trim fires
+  only when the cold part exceeds what the trim keeps, the re-reads after trims and that rework. On a model whose input and cache-read prices
+  are both 0, the rule is unchanged.
+
 ## [1.16.0]
 
 ### Changed

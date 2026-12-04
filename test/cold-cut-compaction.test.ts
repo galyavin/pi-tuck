@@ -69,6 +69,19 @@ test('a warm start, or a cold part smaller than what the cut keeps, is not cut',
 	}
 });
 
+test('on a priced model the cold part must also pay for the rework a cut causes (W); on a free model W is 0', async () => {
+	const lean = { ...base.lean!, output: 2_000 };
+	const priced = (input: number, output: number) => ({ ...base.limits!, cost: { input, output, cacheRead: input / 10, cacheWrite: 0 } }) as never;
+	const free = await cold({ ...base, lean, limits: priced(0, 0) }, measured => ({ total: measured, cache: 0 }));
+	expect(free.r.faults, free.r.probe).toEqual([]);
+	expect(free.r.cuts, free.r.probe).toBe(1);
+	// W = 4.3 x (0.1 x 3k + 0 + 5 x 2k), about 44k: more than the cold part of this 40k context.
+	const paid = await cold({ ...base, lean, limits: priced(1, 5) }, measured => ({ total: measured, cache: 0 }));
+	expect(paid.r.faults, paid.r.probe).toEqual([]);
+	expect(paid.armed[1], paid.r.probe).toBe(true);
+	expect(paid.r.cuts, paid.r.probe).toBe(0);
+});
+
 test('guards: a branch the cache does not serve, an explicit cutAt and a host reserve are never armed', async () => {
 	const cases: Options[] = [
 		{ ...base, lean: { kept: 3_000, growth: 0, replies: 9 } },
