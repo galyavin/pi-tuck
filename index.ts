@@ -38,6 +38,19 @@ export default async function (pi: ExtensionAPI) {
 	const handle = await installCompaction(pi, { cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model });
 	if (settings.footer !== false) installFooter(pi, ctx => handle.cutPoint(ctx));
 	installConfigCheck(pi, { agentDir: getAgentDir() });
+	// Cold-cache cut: Chat Completions providers without a built-in base (models.json servers) stream through this wrapper. It changes a
+	// request only on a server whose streams show llama-server timings; every other request passes through unchanged.
+	let coldError: string | undefined;
+	try {
+		const [{ getApiProvider, registerApiProvider }, { coldCutStream }] = await Promise.all([
+			import("@earendil-works/pi-ai/compat"), import("./src/cold-cut"),
+		]);
+		const base = getApiProvider("openai-completions");
+		if (!base) throw new Error("Pi's Chat Completions provider is unavailable");
+		registerApiProvider({ api: "openai-completions", stream: base.stream, streamSimple: coldCutStream(base.streamSimple, handle.coldArm) }, "pi-tuck");
+	} catch (error) {
+		coldError = `pi-tuck: cold-cache trims unavailable: ${String(error)}`;
+	}
 	const continuation = settings.llamaContinuation;
 	let continuationError: string | undefined;
 	if (continuation) {
@@ -45,6 +58,7 @@ export default async function (pi: ExtensionAPI) {
 			const [{ getApiProvider }, { llamaContinuationStream }] = await Promise.all([
 				import("@earendil-works/pi-ai/compat"), import("./src/llama-continuation"),
 			]);
+			// The registered provider, so the continuation's first request can still take a cold-cache cut.
 			const native = getApiProvider("openai-completions")?.streamSimple;
 			if (!native) throw new Error("Pi's Chat Completions provider is unavailable");
 			pi.registerProvider(continuation.model.split("/")[0]!, {
@@ -60,6 +74,7 @@ export default async function (pi: ExtensionAPI) {
 		await cleanupLegacyFiles(ctx);
 		if (handle.state?.(ctx).kind === "standingDown") return;
 		if (continuationError) notify(ctx, continuationError, "warning");
+		if (coldError) notify(ctx, coldError, "warning");
 		if (settings.error && !said) {
 			said = notify(ctx, `pi-tuck: ${settings.error}`, "warning");
 		}

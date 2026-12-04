@@ -29,6 +29,10 @@ export function statusText(input: {
     cutPoint?: number;
     /** The line that sets the trim point now, when it is not the default band: the lean line or the thrash line. */
     trigger?: "lean" | "thrash";
+    /** The share of the carried prompt the server served from its cache over recent requests (cold-cut.ts); absent until measured. */
+    hitShare?: number;
+    /** Whether the last trim on the branch was a cold-cache trim. */
+    coldCut?: boolean;
 }): string {
     if (!input.active) return `pi-tuck ${input.version} is inactive in this host.`;
     if (input.compaction?.kind === 'standingDown') return `pi-tuck ${input.version} is standing down (${input.compaction.reason}). Pi controls compaction.`;
@@ -53,6 +57,8 @@ export function statusText(input: {
             ? input.trigger === "lean" ? `Trim point: this session's lean line, set by its growth per request and the size of its last trim${now}.`
             : input.trigger === "thrash" ? `Trim point: native Pi's line, because this session's trims keep dropping files it then re-reads${now}.`
             : `Trim point: the room less a 2% margin${now}.` : `Trim point: cutAt ${input.cutAt} of the room, subject to the standard margin${now}. Remove cutAt from pi-tuck.json to use the default.`,
+        ...(input.hitShare === undefined ? [] : [`Cache: about ${Math.round(100 * input.hitShare)}% of the carried prompt came from the server's cache over recent requests.` +
+            (input.coldCut ? " The last trim was made when a large request found the cache cold." : "")]),
         "Search: by keyword.",
         ...checkLines,
     ].join("\n");

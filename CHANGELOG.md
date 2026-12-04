@@ -3,6 +3,18 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.15.0]
+
+### Added
+
+- Cold-cache trims: on a Chat Completions server that reports prompt progress the way llama.cpp's server does, a large request that finds
+  the cache cold, on a branch whose recent requests the server mostly served from its cache, is stopped before any reply token and sent again
+  after a trim. The server then processes the summary instead of the whole context. A trim fires only when the cold part exceeds what the
+  trim keeps plus the branch's re-reads after trims, and once until a request is served warm again. Requests to other servers, or to a server
+  that sends no progress report, go out unchanged. A record that the server reports progress is saved on the branch, so the first request
+  after a restart is checked too. Off when `cutAt` or a host `requestReserve` is set. `/tuck` shows the cache share and whether the last trim
+  was a cold-cache trim.
+
 ## [1.14.1]
 
 ### Fixed

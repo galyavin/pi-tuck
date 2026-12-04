@@ -61,7 +61,7 @@ export interface Options {
   * many output tokens then stops at its length limit. */
  thrash?: { lengthStopOutput?: number };
  /** Open with a cut, then `replies` replies whose recorded prompts start at `kept` tokens and grow by `growth` each: the lean line's inputs. */
- lean?: { kept: number; growth: number; replies: number };
+ lean?: { kept: number; growth: number; replies: number; cached?: boolean };
  /** Start a fresh AgentSession from a saved branch, including learned-budget receipts. */
  branch?: SessionEntry[];
  /** Capture normalized request hashes only for comparisons that need them. */
@@ -457,6 +457,8 @@ export async function harness(options: Options) {
    for (let i = 0; i < options.lean.replies; i++) {
     const reply = replyOf([{ type: 'text', text: `Step ${i}.` }]);
     reply.usage.input = reply.usage.totalTokens = options.lean.kept + i * options.lean.growth;
+    // `cached`: each reply after the first read the whole previous prompt from the server's cache.
+    if (options.lean.cached && i > 0) { reply.usage.cacheRead = options.lean.kept + (i - 1) * options.lean.growth; reply.usage.input -= reply.usage.cacheRead; }
     manager.appendMessage(reply);
    }
   }

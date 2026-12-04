@@ -46,6 +46,7 @@ To pin a release, add its version: `pi install npm:pi-tuck@<version>` (see [Rele
 - Files the agent read more than once ride whole after the summary, if the file on disk still matches.
 - At large windows, pi-tuck trims earlier and smaller when that costs less overall. Each summary starts with the previous summary's dialogue unchanged, so a provider's prompt cache can serve that part again.
 - When a reply spends its whole output on thinking, pi-tuck makes room and asks the model to act.
+- On a llama.cpp server that usually serves the prompt from its cache, a large request that finds the cache cold is stopped and resent after a trim, so the server processes the summary instead of the whole context.
 
 Settings, recall options, the footer, small windows and use from code: [reference](docs/reference.md).
 

@@ -15,7 +15,7 @@ import { projectedMessages } from "./omissions.js";
 import { asSent, clipBudgets, clipFor, type Clip } from "./clip.js";
 import { DEFAULT_CUT_AT, TRIGGER_MARGIN_FRACTION, bandOf, chooseCut, conversationTokens, gateCut, incomingEventTokens, incomingTokens, planningReserve, projectedConversationTokens, systemPart, validCutAt,
     type AgentMessage, type Decision, type Messages, type Plan, type Target } from "./budget.js";
-import { getCurrentSystemMessage, isContextOverflow, normalizeContext, type ImageContent, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, isContextOverflow, normalizeContext, type ImageContent, type ToolResultMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { calculateContextTokens, convertToLlm, estimateTokens, getAgentDir, shouldCompact, SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry, type SessionBoundaryDraft, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
@@ -23,7 +23,8 @@ import { MAX_RECALL_CHARACTERS, MAX_RECALL_ENTRY_ID_CHARACTERS, MAX_RECALL_QUERY
 
 import { tuck, tuckDraft, tuckObservedDraft, tuckRecall } from "./tuck.js";
 import { thrashing } from "./thrash.js";
-import { leanLine } from "./lean.js";
+import { leanInputs, leanLine } from "./lean.js";
+import { COLD_CUT_REASON, COLD_HIT_SHARE, hitShare, lastCutWasCold, warmSinceColdCut, type ColdArm } from "./cold-cut.js";
 import { CONTINUATION_CACHE_MISS, LOADED_VERSION, statusText } from "./status.js";
 import { ImageRecallInput, historyImage, historyAround } from "./history-image.js";
 import { notify } from "./notify.js";
@@ -157,6 +158,14 @@ export const CALIBRATION_CEILING = 1.5;
 /** How many recent paired replies (and overflow bounds, and the seed while it is among them) the calibration factor is the maximum of. */
 export const CALIBRATION_WINDOW = 32;
 export const CALIBRATION_RECEIPT = 'pi-tuck-calibration';
+/** The custom entry recording a model whose server sent progress reports on this branch (cold-cut.ts). Not part of the context. */
+export const COLD_SERVER_ENTRY = 'pi-tuck-progress-server';
+type ProgressServer = { provider: string; api: string; id: string };
+const savedProgressServer = (branch: readonly SessionEntry[], server: ProgressServer) => branch.some(entry => {
+    if (entry.type !== "custom" || entry.customType !== COLD_SERVER_ENTRY) return false;
+    const data = entry.data as Partial<ProgressServer> | undefined;
+    return data?.provider === server.provider && data.api === server.api && data.id === server.id;
+});
 /** Read the newest applicable calibration receipt on the branch for `key` ([provider, api, id]). A custom
  * observation for another identity is skipped. A compaction receipt for another or missing identity resets
  * the seed to [1]. A matching receipt supplies its recent ratios clamped to [0, CALIBRATION_CEILING],
@@ -301,7 +310,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     pi.on("session_compact", (_event, ctx) => observe(ctx));
     pi.on("session_shutdown", () => { recorder.stop("session-shutdown"); });
     pi.registerCommand("tuck", { description: "pi-tuck's state in this session: version, cuts, cut point, search", handler: async (_args, ctx) => {
-        ctx.ui.notify(statusText({ version: LOADED_VERSION, active: active(), compaction: stateFor(ctx), branch: ctx.sessionManager.getBranch(), cutAt: options.cutAt, cacheSensitive: preservePrefix(ctx), pending: view(ctx).pending, cutPoint: cutPoint(ctx), trigger: activeTrigger(ctx) }), "info");
+        ctx.ui.notify(statusText({ version: LOADED_VERSION, active: active(), compaction: stateFor(ctx), branch: ctx.sessionManager.getBranch(), cutAt: options.cutAt, cacheSensitive: preservePrefix(ctx), pending: view(ctx).pending, cutPoint: cutPoint(ctx), trigger: activeTrigger(ctx), hitShare: hitShare(ctx.sessionManager.getBranch()), coldCut: lastCutWasCold(ctx.sessionManager.getBranch()) }), "info");
     } });
     // Pi's native start/settled events bracket the run and its post-turn cuts.
     let run: Run | undefined;
@@ -355,6 +364,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
+        if (coldReport) {
+            const server = coldReport; coldReport = undefined;
+            if (!savedProgressServer(ctx.sessionManager.getBranch(), server)) pi.appendEntry(COLD_SERVER_ENTRY, server);
+        }
         if (standDown(ctx)) return;
         const responseMessage = event.message;
         if (recorder.enabled && !recorder.waitingForCut) recorder.measureInline(() => {
@@ -1288,15 +1301,18 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     // A late cut prices everything outside the saved conversation from this request itself. Its pending view is carried now and saved by
     // atBoundary, just like a prompt cut; the existing final checks still decide admission on the rebuilt request.
-    const guardCut = (messages: Messages, tokens: number, ctx: ExtensionContext): { messages: Messages; native?: boolean } => {
+    // The request guard's planner, shared by the late cut (guardCut) and the cold-cache cut (coldCut): both price everything outside the
+    // saved conversation from the request itself.
+    const guardPlanner = (messages: Messages, tokens: number, ctx: ExtensionContext) => {
         const saved = ctx.sessionManager.buildSessionProjection().messages, source = projectContext(saved, ctx);
         const before = conversationTokens(source), mandatory = tokens - before;
         const { response, room, hardLine } = limits(ctx), band = decisionBand(ctx, room);
         const previousSummary = saved.find(message => message.role === "compactionSummary")?.summary;
         const previousClips = new Map(clips());
         const measure = measureFor(ctx);
-        const decide = (targetRoom: number, targetBand: number): Decision<CutPlan> => !fits(mandatory, targetRoom, ctx) ? { kind: "defer" } : chooseCut({
-            before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), opportunistic: false,
+        // A cold-cache cut is opportunistic and, like a cut the lean line asks for, must free a quarter of what it replaces.
+        const decide = (targetRoom: number, targetBand: number, cold = false): Decision<CutPlan> => !fits(mandatory, targetRoom, ctx) ? { kind: "defer" } : chooseCut({
+            before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), opportunistic: cold, ...(cold ? { leanDue: true } : {}),
             unreduced: "Tool-loop preflight compaction did not reduce context within the estimated request budget",
             plan: (target): Plan<CutPlan> => {
                 const reserve = planReserve(target, targetRoom, targetBand, mandatory, ctx);
@@ -1312,17 +1328,33 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             ? historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(candidate.plan.messages, ctx, true)),
                 toolShapes(historyToolNames(pi, pi.getActiveTools(), true)), true) : messages;
         const total = (candidate: Decision<CutPlan>) => (candidate.kind === "cut" ? candidate.plan.after : before) + mandatory;
+        const reducedTokens = (request: Messages) => requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), request, ctx.getSystemPrompt()) + conversationTokens(request);
+        const accepts = (candidate: Decision<CutPlan>) => {
+            if (candidate.kind !== "cut" || candidate.plan.after >= before) return false;
+            const request = project(candidate);
+            const reduced = reducedTokens(request);
+            return fits(reduced, hardLine, ctx) && (Boolean(options.requestReserve) || corrected(reduced, ctx) <= room || requestClamp(request, ctx).leavesFloor);
+        };
+        const commit = (decision: Extract<Decision<CutPlan>, { kind: "cut" }>, native: boolean, reason: string): Messages => {
+            const compaction = captureDraft({ ...decision.plan.compaction, tokensBefore: before }, ctx, decision.plan.reserve, reason, before, true, false, previousSummary,
+                { response, host: conversationTokens(hostMessages(ctx)), mandatory, target: decision.target, margin: room - band });
+            run!.cut.plan({ type: "compaction", ...compaction, tokensBefore: before }, ctx);
+            run!.nativeFloorPending = native;
+            syncHistoryTools(ctx);
+            return historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(view(ctx).session.buildSessionProjection().messages, ctx)),
+                toolShapes(pi.getActiveTools()), true);
+        };
+        return { room, hardLine, band, previousClips, decide, project, total, accepts, reducedTokens, commit };
+    };
+    // A late cut prices everything outside the saved conversation from this request itself. Its pending view is carried now and saved by
+    // atBoundary, just like a prompt cut; the existing final checks still decide admission on the rebuilt request.
+    const guardCut = (messages: Messages, tokens: number, ctx: ExtensionContext): { messages: Messages; native?: boolean } => {
+        const { room, hardLine, band, previousClips, decide, project, total, accepts, commit } = guardPlanner(messages, tokens, ctx);
         let decision = decide(room, band);
         if (hardLine > room && (decision.kind === "defer" || decision.kind === "fault")) {
             decision = planAboveRoom(hardLine => clampAboveRoom(decide(hardLine, hardLine), ctx, room, hardLine, total, project,
                 target => decide(target, target <= room ? band : target), () => deepestDecision(ctx, false, true)), ctx);
         }
-        const accepts = (candidate: Decision<CutPlan>) => {
-            if (candidate.kind !== "cut" || candidate.plan.after >= before) return false;
-            const request = project(candidate);
-            const reduced = requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), request, ctx.getSystemPrompt()) + conversationTokens(request);
-            return fits(reduced, hardLine, ctx) && (Boolean(options.requestReserve) || corrected(reduced, ctx) <= room || requestClamp(request, ctx).leavesFloor);
-        };
         if (!accepts(decision)) decision = deepestDecision(ctx, false, true);
         let native = false;
         if (decision.kind !== "cut" || !accepts(decision)) {
@@ -1333,13 +1365,51 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             native = true;
         }
         if (decision.kind !== "cut") return { messages };
-        const compaction = captureDraft({ ...decision.plan.compaction, tokensBefore: before }, ctx, decision.plan.reserve, "tool-loop", before, true, false, previousSummary,
-            { response, host: conversationTokens(hostMessages(ctx)), mandatory, target: decision.target, margin: room - band });
-        run!.cut.plan({ type: "compaction", ...compaction, tokensBefore: before }, ctx);
-        run!.nativeFloorPending = native;
-        syncHistoryTools(ctx);
-        return { messages: historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(view(ctx).session.buildSessionProjection().messages, ctx)),
-            toolShapes(pi.getActiveTools()), true), native };
+        return { messages: commit(decision, native, "tool-loop"), native };
+    };
+    // Cold-cache cut (cold-cut.ts). context_with_system arms one request: the next stream call that carries exactly that request may be
+    // cut when its server reports a cold start. One shot: an unmatched call (a cache warmer, a continuation) disarms it.
+    let coldCandidate: { ctx: ExtensionContext; messages: Messages; tokens: number; key: string; length: number; last: string } | undefined;
+    // A model whose server sent a progress report: recorded once on the branch at the next message end, so a resumed branch arms its
+    // first request (the likeliest cold one) instead of waiting for the mark.
+    let coldReport: ProgressServer | undefined;
+    const coldEligible = (ctx: ExtensionContext) => {
+        if (options.cutAt !== undefined || options.requestReserve || !ctx.model || ctx.model.api !== "openai-completions") return false;
+        if (run?.phase !== "admitted" || view(ctx).pending || !settingsFor().getCompactionSettings(ctx.model).enabled) return false;
+        const branch = ctx.sessionManager.getBranch(), share = hitShare(branch);
+        return share !== undefined && share >= COLD_HIT_SHARE && warmSinceColdCut(branch);
+    };
+    const coldArm = (model: { provider: string; api: string; id: string }, context: TranscriptContext): ColdArm | undefined => {
+        const candidate = coldCandidate; coldCandidate = undefined;
+        if (!candidate || candidate.key !== `${model.provider}/${model.id}` || context.messages.length !== candidate.length ||
+            JSON.stringify(context.messages.at(-1)) !== candidate.last) return undefined;
+        const server: ProgressServer = { provider: model.provider, api: model.api, id: model.id };
+        const saved = savedProgressServer(candidate.ctx.sessionManager.getBranch(), server);
+        return { saved, report: () => { if (!saved) coldReport = server; }, decide: ({ total, cache }) => coldCut(candidate, total, cache) };
+    };
+    // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
+    // the re-reads a cut causes on this branch (R, lean.ts).
+    const coldCut = (candidate: NonNullable<typeof coldCandidate>, total: number, cache: number): TranscriptContext | undefined => {
+        const { ctx, messages, tokens } = candidate;
+        if (standDown(ctx) || !active() || failure() || run?.phase !== "admitted" || view(ctx).pending) return undefined;
+        const rereads = leanInputs(ctx.sessionManager.getBranch()).rereads, cold = total - cache;
+        if (!(cold > rereads)) return undefined;
+        const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
+        const decision = decide(room, band, true);
+        const kept = decision.kind === "cut" ? corrected(reducedTokens(project(decision)), ctx) : Infinity;
+        if (decision.kind !== "cut" || !accepts(decision) || !(cold > kept + rereads) ||
+            run.prompt && !carriesPrompt(project(decision), run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
+            restoreClips(previousClips);
+            return undefined;
+        }
+        const cut = commit(decision, false, COLD_CUT_REASON);
+        assertNativeToolRounds(cut);
+        const cutTokens = reducedTokens(cut);
+        observeBudget(cutTokens, ctx);
+        calibration.estimatedTokens = corrected(cutTokens, ctx);
+        const llm = convertToLlm(cut);
+        calibration.pending = cutTokens > 0 && Number.isSafeInteger(cutTokens) ? { identity: identityFor(ctx), tokens: cutTokens, messages: cut, snapshot: structuredClone(llm) } : undefined;
+        return normalizeContext({ messages: llm });
     };
     pi.on("context", (event, ctx) => {
         try {
@@ -1392,6 +1462,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             run.rejectedBudget = undefined;
         }
         calibration.pending = undefined;
+        coldCandidate = undefined;
 		try {
 			if (!active()) return;
 			access();
@@ -1442,11 +1513,15 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             if (tokens > 0 && Number.isSafeInteger(tokens)) calibration.pending = {
                 identity: identityFor(ctx), tokens, messages, snapshot: structuredClone(convertToLlm(messages)),
             };
+            if (!wouldRefuse && !native && coldEligible(ctx)) {
+                const last = calibration.pending?.snapshot.at(-1) ?? convertToLlm(messages.slice(-1))[0];
+                coldCandidate = { ctx, messages, tokens, key: `${ctx.model.provider}/${ctx.model.id}`, length: calibration.pending?.snapshot.length ?? convertToLlm(messages).length, last: JSON.stringify(last) };
+            }
             if (messages !== event.messages) return { messages };
 
 		} catch (error) { fail(error, ctx); }
 	});
-    return {close:async()=>{recorder.stop("caller-close");}, state: stateFor, cutPoint, inspectState: (ctx: ExtensionContext) => ({ run: run as Readonly<Run> | undefined, phase: run?.phase, calibrationIdentity: calibration.identity, pendingCut: view(ctx).pending })};
+    return {close:async()=>{recorder.stop("caller-close");}, state: stateFor, cutPoint, coldArm, inspectState: (ctx: ExtensionContext) => ({ run: run as Readonly<Run> | undefined, phase: run?.phase, calibrationIdentity: calibration.identity, calibrationWindow: [...calibration.ratios], pendingCut: view(ctx).pending })};
 }
 
 function checkedInput(raw: unknown) { if (!Check(RecallInput, raw)) throw new Error("Invalid recall input"); return structuredClone(raw); }
