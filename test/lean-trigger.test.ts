@@ -1,16 +1,17 @@
 import { expect, test } from 'vitest';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { bandOf } from '../src/budget';
-import { LEAN_HOLDING, LEAN_MIN_SAMPLES, leanInputs, leanLine } from '../src/lean';
+import { LEAN_HOLDING, LEAN_MIN_SAMPLES, LEAN_REWORK_TURNS, leanInputs, leanLine } from '../src/lean';
 import { receiptOf, scenario } from './budget-fixture';
 
-// Lean line: K + sqrt(2(K + R)·δ / h) from the branch's own usage, never later than 1.8.0's trigger; admission unchanged.
-const usage = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
-const reply = (input: number, content: unknown[] = [{ type: 'text', text: 'ok' }], stopReason = 'stop') =>
- ({ type: 'message', message: { role: 'assistant', content, stopReason, api: 'a', provider: 'p', model: 'm', timestamp: 0, usage: usage(input) } });
+// Lean line: K + sqrt(2(K + R + W)·δ / h) from the branch's own usage, never later than 1.8.0's trigger; admission unchanged.
+const usage = (input: number, output = 0) => ({ input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+const reply = (input: number, content: unknown[] = [{ type: 'text', text: 'ok' }], stopReason = 'stop', output = 0) =>
+ ({ type: 'message', message: { role: 'assistant', content, stopReason, api: 'a', provider: 'p', model: 'm', timestamp: 0, usage: usage(input, output) } });
 const cut = { type: 'compaction' };
 const branch = (...e: unknown[]) => e as SessionEntry[];
-const line = (K: number, d: number, R = 0) => Math.ceil(K + Math.sqrt(2 * (K + R) * d / LEAN_HOLDING));
+const line = (K: number, d: number, R = 0, rho = 0, out = 0) =>
+ Math.ceil(K + Math.sqrt(2 * (K + R + LEAN_REWORK_TURNS * (LEAN_HOLDING * K + d + rho * out)) * d / LEAN_HOLDING));
 
 test('the lean line needs a cut, a reply after it and enough growth samples', () => {
  expect(leanLine(branch(reply(1000), reply(2000), reply(3000), reply(4000), reply(5000), reply(6000)))).toBeUndefined();
@@ -41,6 +42,16 @@ test('unchanged re-reads soon after a cut raise R and so the line', () => {
  const thrash = branch(...read('1', 20_000), cut, ...read('2', 30_000), ...grow(31_000));
  expect(leanInputs(thrash).rereads).toBe(1_000);
  expect(leanLine(thrash)!).toBeGreaterThan(leanLine(quiet)!);
+});
+
+test('the rework a cut causes raises the line: its output counts at the output price, and with no price only h·K and δ count', () => {
+ const b = branch(cut, ...Array.from({ length: LEAN_MIN_SAMPLES + 1 }, (_, i) => reply(30_000 + i * 1000, undefined, 'stop', 400)));
+ expect(leanInputs(b).output).toBe(400);
+ expect(leanLine(b)).toBe(line(30_000, 1000));
+ expect(leanLine(b, 5)).toBe(line(30_000, 1000, 0, 5, 400));
+ expect(leanLine(b, 5)!).toBeGreaterThan(leanLine(b)!);
+ // Without W the line would sit at K + sqrt(2K·δ/h): W moves it up, never down.
+ expect(leanLine(b)!).toBeGreaterThan(Math.ceil(30_000 + Math.sqrt(2 * 30_000 * 1000 / LEAN_HOLDING)));
 });
 
 // End to end at a large window: a session whose recorded cut left about 3k and which grows about 200 a request cuts at its lean line,

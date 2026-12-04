@@ -3,6 +3,16 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.16.0]
+
+### Changed
+
+- Lean line: the cost of a trim now also counts the extra requests a trim causes before the work is back where it was (4.3, measured as the
+  turn gap per extra trim on long paired sessions), each priced as a cached re-send of what the trim kept, its growth, and its output at the
+  model's output price. The lean line moves later, so lean sessions trim less often (in replays of 97 long sessions on a priced model: 16%
+  fewer trims, 22% fewer after the first, none trims more). Where the lean line is off (a model whose input and cache-read prices are both
+  0, `cacheSensitiveModels`, `cutAt`, a host `requestReserve`), requests are unchanged.
+
 ## [1.15.0]
 
 ### Added

@@ -509,14 +509,15 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const cap = Math.min(hardLine, inputFor(ctx, reply)) - Math.ceil(Math.max(0, room) * TRIGGER_MARGIN_FRACTION);
         return Math.min(cap, settingsFor().getCompactionSettings(ctx.model).keepRecentTokens);
     };
-    // Lean line (lean.ts): once the branch has a cut and a measured growth rate, a cut also becomes due at K + sqrt(2(K + R)·δ / h), the
+    // Lean line (lean.ts): once the branch has a cut and a measured growth rate, a cut also becomes due at K + sqrt(2(K + R + W)·δ / h), the
     // economic order quantity of the context, when that is below the line above. Never later than it, and admission is unchanged: a cut it
     // asks for is opportunistic, so one that cannot be planned is no cut. Off where the thrash line is off, and on a free model (input and
     // cache-read prices both 0, 1.12.0): there a held token costs nothing, so an early cut only spends prefill time.
     const leanLimit = (ctx: ExtensionContext): number | undefined => {
         if (options.cutAt !== undefined || options.requestReserve || !ctx.model || preservePrefix(ctx)) return undefined;
-        if (!ctx.model.cost?.input && !ctx.model.cost?.cacheRead) return undefined;
-        return leanLine(ctx.sessionManager.getBranch());
+        const cost = ctx.model.cost;
+        if (!cost?.input && !cost?.cacheRead) return undefined;
+        return leanLine(ctx.sessionManager.getBranch(), cost?.input ? (cost.output ?? 0) / cost.input : 0);
     };
     // A cut the lean line makes due inside the band is sized by that line, not by the tenth-of-the-room rule for opportunistic cuts.
     const usefulOnlyAt = (total: number, band: number, lean: number | undefined, ctx: ExtensionContext) =>
