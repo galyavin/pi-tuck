@@ -23,9 +23,9 @@ The median cut took 0.081 s. Pi's compaction took 235 s with a local model writi
 
 Three agents worked for 72 hours on one local model with a 272k window (later 230k): 4,877 requests and 23 cuts. Every agent kept working after every cut. [Case study](docs/case-study-long-run.md)
 
-### Now measuring
+### Fewer tokens per solved task in long sessions
 
-Long sessions on pi-tuck 1.12, including tokens per solved task. Results will appear here.
+- **97 long-session tasks on a local model:** 0.69x the token cost of Pi's compaction per solved task, and 93 solved against 90 (pi-tuck 1.16.1). [Results](benchmark/RESULTS-AGED-STUDIO-2.md)
 
 ## Use
 
