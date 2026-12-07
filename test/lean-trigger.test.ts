@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { bandOf } from '../src/budget';
-import { LEAN_HOLDING, LEAN_MIN_SAMPLES, LEAN_REWORK_TURNS, leanInputs, leanLine } from '../src/lean';
+import { LEAN_HOLDING, LEAN_MIN_SAMPLES, LEAN_MIN_SPACING, LEAN_REWORK_TURNS, leanInputs, leanLine } from '../src/lean';
 import { receiptOf, scenario } from './budget-fixture';
 
 // Lean line: K + sqrt(2(K + R + W)·δ / h) from the branch's own usage, never later than 1.8.0's trigger; admission unchanged.
@@ -22,6 +22,15 @@ test('the lean line needs a cut, a reply after it and enough growth samples', ()
  expect(leanLine(enough)).toBe(line(30_000, 1000));
  // Shrinking context: no positive growth, no line.
  expect(leanLine(branch(cut, ...Array.from({ length: 6 }, (_, i) => reply(30_000 - i * 10))))).toBeUndefined();
+});
+
+test('from the second cut on, the lean line waits LEAN_MIN_SPACING replies after the latest cut; the first cut is not spaced', () => {
+ const run = (n: number) => Array.from({ length: n }, (_, i) => reply(30_000 + i * 1000));
+ expect(leanLine(branch(cut, ...run(LEAN_MIN_SAMPLES + 1)))).toBe(line(30_000, 1000));
+ const second = (n: number) => branch(cut, ...run(10), cut, ...run(n));
+ expect(leanInputs(second(LEAN_MIN_SPACING - 1)).sinceCut).toBe(LEAN_MIN_SPACING - 1);
+ expect(leanLine(second(LEAN_MIN_SPACING - 1))).toBeUndefined();
+ expect(leanLine(second(LEAN_MIN_SPACING))).toBe(line(30_000, 1000));
 });
 
 test('K is what the latest cut left; growth skips the drop at a cut; errored replies do not count', () => {

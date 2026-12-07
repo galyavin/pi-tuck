@@ -3,6 +3,14 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.16.2]
+
+### Changed
+
+- From the second trim on, a lean trim waits until 40 replies have passed since the previous trim. Back-to-back lean trims made the agent
+  re-read what the last trim dropped; on long sessions on a local server this ended runs at their turn limit. The first trim, the default
+  line and native Pi's line are unchanged.
+
 ## [1.16.1]
 
 ### Fixed
