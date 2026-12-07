@@ -78,6 +78,10 @@ export type ColdArmFn = (model: Model<Api>, context: TranscriptContext) => ColdA
 
 type Wire = Record<string, unknown>;
 const isWire = (value: unknown): value is Wire => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+/** Whether a raw chunk ends the wait for a progress report: anything but a report or the empty role-only opener a llama-server sends
+ * before its reports (`delta: {role, content: ""}`, no finish reason). Releasing on that opener would drop every report that follows. */
+const startsOutput = (event: unknown) => !isWire(event) || !("prompt_progress" in event) && !(Array.isArray(event.choices) && event.choices.length > 0 &&
+	event.choices.every(c => isWire(c) && c.finish_reason == null && isWire(c.delta) && Object.entries(c.delta).every(([k, v]) => k === "role" || v === "" || v == null)));
 
 /**
  * Wraps Chat Completions streaming. A request is touched only when the compactor arms it and its server has shown the mark in this Pi
@@ -85,14 +89,18 @@ const isWire = (value: unknown): value is Wire => Boolean(value) && typeof value
  * until the first report, and if `decide` returns a cut request, stops this one and sends that instead. Every other request goes to
  * `native` unchanged, with the same options, and its stream is returned as is; the wrapper only watches its raw events for the mark.
  */
-export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn) {
+export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, mark?: (model: Model<Api>) => void) {
 	// The mark is held per provider/model for the process: whether the field is safe is a property of the server. A server that rejected
 	// the field is not asked again in this process, whatever the mark or the branch says.
 	const marked = new Set<string>(), rejected = new Set<string>();
 	return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
 		const key = `${model.provider}/${model.id}`;
 		const watch = async (event: unknown, actual: Model<Api>) => {
-			if (!marked.has(key) && serverTimings(event)) marked.add(key);
+			if (!marked.has(key) && serverTimings(event)) {
+				marked.add(key);
+				// Saved on the branch, so a resumed process arms its first request: otherwise that request, the likeliest cold one, never asks.
+				try { mark?.(actual); } catch { /* recording is best effort */ }
+			}
 			await options?.onProviderStreamEvent?.(event, actual);
 		};
 		let armed: ColdArm | undefined;
@@ -135,7 +143,7 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn) {
 						}
 						if (cut) { decided = true; clearTimeout(timer); stop.abort(); return; }
 						release();
-					} else if (!decided && !(isWire(event) && "prompt_progress" in event)) release();
+					} else if (!decided && startsOutput(event)) release();
 					await watch(event, actual);
 				},
 			});

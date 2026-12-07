@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEvent, type Model, type SimpleStreamOptions, type TranscriptContext } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
@@ -239,4 +241,84 @@ test('recorded streams: a plain llama.cpp server activates after its mark; OpenA
 		expect(hosted.calls.every(c => !('return_progress' in c.payload))).toBe(true);
 		expect(JSON.stringify(seen)).toBe(JSON.stringify(plainSeen));
 	}
+});
+
+// A raw llama-server capture (return_progress on): an empty role-only opener, then prompt_progress chunks, then tokens,
+// `timings` in the finish chunk (second to last), a usage-only chunk last, then [DONE].
+const sseEvents = (path: string) => readFileSync(path, 'utf8').split(/\r?\n\r?\n/).map(block => block.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n'))
+	.filter(data => data && data !== '[DONE]').map(data => JSON.parse(data) as Record<string, unknown>);
+const CAPTURE = fileURLToPath(new URL('./fixtures/llama-server-stream.sse', import.meta.url));
+
+/** A transport that plays the fixture's chunks to the stream-event hook until the request is aborted. */
+function replaying(events: Record<string, unknown>[]) {
+	const calls: { payload: Record<string, unknown>; delivered: number; signal?: AbortSignal }[] = [];
+	const native = (m: Model<Api>, ctx: TranscriptContext, options?: SimpleStreamOptions) => {
+		const stream = createAssistantMessageEventStream();
+		const call = { payload: {} as Record<string, unknown>, delivered: 0, signal: options?.signal };
+		calls.push(call);
+		void (async () => {
+			const base = { model: m.id, stream: true };
+			call.payload = ((await options?.onPayload?.(base, m)) ?? base) as Record<string, unknown>;
+			const message = { role: 'assistant', content: [], stopReason: 'stop', api: m.api, provider: m.provider, model: m.id, timestamp: 0, usage: usage(1) } as AssistantMessage;
+			stream.push({ type: 'start', partial: message });
+			for (const event of events) {
+				if ('prompt_progress' in event && call.payload.return_progress !== true) continue;
+				if (options?.signal?.aborted) { stream.push({ type: 'error', reason: 'aborted', error: { ...message, stopReason: 'aborted' } }); stream.end(); return; }
+				call.delivered++;
+				await options?.onProviderStreamEvent?.(event, m);
+			}
+			stream.push({ type: 'done', reason: 'stop', message });
+			stream.end();
+		})();
+		return stream;
+	};
+	return { calls, native };
+}
+
+test('the llama-server stream shape sets the mark and records the server; the next request asks for progress', async () => {
+	const events = sseEvents(CAPTURE);
+	expect(events.at(-2)).toHaveProperty('timings'); // finish chunk second to last, usage-only last
+	expect(events.at(-1)).toHaveProperty('usage');
+	expect(events.at(-1)).not.toHaveProperty('timings');
+	const t = replaying(events), marks: string[] = [];
+	let armed: ColdArm | undefined;
+	const wrap = coldCutStream(t.native, () => armed, m => { marks.push(`${m.provider}/${m.id}`); });
+	await drain(wrap(model(), context(5)));
+	expect(marks).toEqual(['mac-studio/main']);
+	expect(t.calls[0]!.payload).not.toHaveProperty('return_progress');
+	armed = arm(() => undefined);
+	await drain(wrap(model(), context(5)));
+	expect(t.calls[1]!.payload.return_progress).toBe(true);
+	expect(marks).toEqual(['mac-studio/main']); // recorded once per process
+});
+
+test('the real llama-server order (role-only opener before the reports) still delivers the first report to an armed request', async () => {
+	const events = sseEvents(CAPTURE);
+	expect(JSON.stringify(events[0])).toContain('"role":"assistant"');
+	expect(events[1]).toHaveProperty('prompt_progress');
+	const t = replaying(events), reports = { n: 0 }, decided: { total: number; cache: number }[] = [];
+	let armed: ColdArm | undefined;
+	const wrap = coldCutStream(t.native, () => armed);
+	await drain(wrap(model(), context(5))); // marks the server
+	armed = arm(progress => { decided.push(progress); return undefined; }, false, reports);
+	await drain(wrap(model(), context(5)));
+	expect(reports.n).toBe(1);
+	expect(decided).toEqual([{ total: 1698, cache: 1664 }]);
+	expect(t.calls[1]!.signal!.aborted).toBe(false);
+});
+
+test('an armed request on a fresh prompt above the fire line is stopped during prefill, before any token', async () => {
+	// The real capture with a cold first report: same chunk order, prompt_progress numbers set to a 150k cold prefill.
+	const events = sseEvents(CAPTURE).map(e => 'prompt_progress' in e ? { ...e, prompt_progress: { total: 150_000, cache: 0, processed: 0, time_ms: 0 } } : e);
+	const t = replaying(events), reports = { n: 0 }, decided: { total: number; cache: number }[] = [];
+	let armed: ColdArm | undefined;
+	const wrap = coldCutStream(t.native, () => armed);
+	await drain(wrap(model(), context(5))); // marks the server
+	armed = arm(progress => { decided.push(progress); return progress.total - progress.cache > 100_000 ? context(1) : undefined; }, false, reports);
+	await drain(wrap(model(), context(5)));
+	expect(decided).toEqual([{ total: 150_000, cache: 0 }]);
+	expect(reports.n).toBe(1);
+	expect(t.calls[1]!.signal!.aborted).toBe(true);
+	expect(t.calls[1]!.delivered).toBe(2); // the role-only opener and the first prompt_progress chunk; no content, finish or usage chunk
+	expect(t.calls[2]!.payload).not.toHaveProperty('return_progress'); // the cut request is sent plain
 });

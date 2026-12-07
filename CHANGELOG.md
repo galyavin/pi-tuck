@@ -3,6 +3,15 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.16.3]
+
+### Fixed
+
+- Cold-cache trims now fire on llama-server. The server sends an empty opening chunk before its first progress report, and pi-tuck took that
+  chunk as the start of the reply, so it never saw a report and never trimmed. That opener no longer ends the wait.
+- After a restart, the first request on a branch can ask for a progress report: pi-tuck now records the server on the branch as soon as the
+  server shows its timings, not only after a first report.
+
 ## [1.16.2]
 
 ### Changed

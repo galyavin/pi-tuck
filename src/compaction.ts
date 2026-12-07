@@ -1393,6 +1393,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const saved = savedProgressServer(candidate.ctx.sessionManager.getBranch(), server);
         return { saved, report: () => { if (!saved) coldReport = server; }, decide: ({ total, cache }) => coldCut(candidate, total, cache) };
     };
+    // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report.
+    const coldMark = (model: { provider: string; api: string; id: string }) => { coldReport ??= { provider: model.provider, api: model.api, id: model.id }; };
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
     // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (lean.ts). On a free model W is 0.
     const coldCut = (candidate: NonNullable<typeof coldCandidate>, total: number, cache: number): TranscriptContext | undefined => {
@@ -1528,7 +1530,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 
 		} catch (error) { fail(error, ctx); }
 	});
-    return {close:async()=>{recorder.stop("caller-close");}, state: stateFor, cutPoint, coldArm, inspectState: (ctx: ExtensionContext) => ({ run: run as Readonly<Run> | undefined, phase: run?.phase, calibrationIdentity: calibration.identity, calibrationWindow: [...calibration.ratios], pendingCut: view(ctx).pending })};
+    return {close:async()=>{recorder.stop("caller-close");}, state: stateFor, cutPoint, coldArm, coldMark, inspectState: (ctx: ExtensionContext) => ({ run: run as Readonly<Run> | undefined, phase: run?.phase, calibrationIdentity: calibration.identity, calibrationWindow: [...calibration.ratios], pendingCut: view(ctx).pending })};
 }
 
 function checkedInput(raw: unknown) { if (!Check(RecallInput, raw)) throw new Error("Invalid recall input"); return structuredClone(raw); }

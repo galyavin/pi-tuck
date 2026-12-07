@@ -141,3 +141,20 @@ test('the first progress report is saved once on the branch, outside the context
 	expect(resumed.saved[0]).toBe(true);
 	expect(resumed.entries).toHaveLength(1);
 });
+
+test('the mark alone (timings seen, no progress report) saves the server once at the reply end', async () => {
+	const server = { provider: 'openai-codex', api: 'openai-completions', id: 'gpt-6.1-sol' };
+	const run = async (resumed: boolean) => {
+		const h = await harness(base);
+		try {
+			if (resumed) h.manager.appendCustomEntry(COLD_SERVER_ENTRY, server);
+			const scripted = h.session.agent.streamFunction;
+			h.session.agent.streamFunction = (m, c, o) => { h.compactionHandle().coldMark(m as Model<Api>); return scripted(m, c, o); };
+			const r = await h.run();
+			expect(r.faults, r.probe).toEqual([]);
+			return h.manager.getBranch().filter(e => e.type === 'custom' && e.customType === COLD_SERVER_ENTRY).map(e => e.type === 'custom' ? e.data : undefined);
+		} finally { await h.cleanup(); }
+	};
+	expect(await run(false)).toEqual([server]);
+	expect(await run(true)).toEqual([server]); // already saved: not written again
+});

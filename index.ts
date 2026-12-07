@@ -47,7 +47,7 @@ export default async function (pi: ExtensionAPI) {
 		]);
 		const base = getApiProvider("openai-completions");
 		if (!base) throw new Error("Pi's Chat Completions provider is unavailable");
-		registerApiProvider({ api: "openai-completions", stream: base.stream, streamSimple: coldCutStream(base.streamSimple, handle.coldArm) }, "pi-tuck");
+		registerApiProvider({ api: "openai-completions", stream: base.stream, streamSimple: coldCutStream(base.streamSimple, handle.coldArm, handle.coldMark) }, "pi-tuck");
 	} catch (error) {
 		coldError = `pi-tuck: cold-cache trims unavailable: ${String(error)}`;
 	}

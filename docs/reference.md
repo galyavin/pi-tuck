@@ -10,7 +10,7 @@ pi install npm:pi-tuck
 
 Start a new Pi process after installing or updating. pi-tuck handles automatic compaction and `/compact` by default. Run `/tuck` to see the loaded version, cut history, and active cut policy.
 
-To pin a published release, use a versioned source such as `pi install npm:pi-tuck@1.16.2` or `pi install git:github.com/galyavin/pi-tuck@v1.16.2`. To uninstall, run `pi remove` with the source you installed.
+To pin a published release, use a versioned source such as `pi install npm:pi-tuck@1.16.3` or `pi install git:github.com/galyavin/pi-tuck@v1.16.3`. To uninstall, run `pi remove` with the source you installed.
 
 ## Compaction and recall
 
