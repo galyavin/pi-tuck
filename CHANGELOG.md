@@ -3,7 +3,7 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [1.16.3]
+## [1.16.4]
 
 ### Fixed
 
@@ -11,6 +11,10 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
   chunk as the start of the reply, so it never saw a report and never trimmed. That opener no longer ends the wait.
 - After a restart, the first request on a branch can ask for a progress report: pi-tuck now records the server on the branch as soon as the
   server shows its timings, not only after a first report.
+
+## [1.16.3]
+
+Tagged but never published to npm; its changes ship in 1.16.4.
 
 ## [1.16.2]
 
