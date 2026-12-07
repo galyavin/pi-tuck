@@ -26,6 +26,7 @@ Three agents worked for 72 hours on one local model with a 272k window (later 23
 ### Fewer tokens per solved task in long sessions
 
 - **97 long-session tasks on a local model:** 0.69x the token cost of Pi's compaction per solved task, and 93 solved against 90 (pi-tuck 1.16.1). [Results](benchmark/RESULTS-AGED-STUDIO-2.md)
+- **10 long tasks on a local Qwen server, 1.16.2 against 1.16.1:** about 17% lower token cost per solved task (0.89M against 1.07M priced tokens). Both versions solved all 10 with no run ending at the turn limit, so this compares cost, not quality.
 
 ## Use
 
