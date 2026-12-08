@@ -403,21 +403,34 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         suffix = closingSuffix(carried);
     }
     const carriedKeys = new Set(carried.map(file => file.key));
-    let ledger: TranscriptRecord[] = lists.records;
     const maxListLines = Math.max(MAX_LEDGER_LINES, MAX_ACTION_LINES);
-    let listedKeep = maxListLines;
     // List caps are existing ranking policy; only the carried target is a
     // spending limit. Candidate list sizes have fixed, cached line prices.
-    if (price(frameLength(protectedView.cost + lineCost(ledger), protectedView.rows.length + ledger.length), boundary) > target) {
-      ledger = [];
-      listedKeep = 0;
-      for (let keep = 0; keep <= Math.min(maxListLines, Math.max(lists.files.length, lists.actions.length)); keep++) {
-        const candidate = [...actionRecords(lists.actions, keep), ...ledgerRecords(lists.files, keep)];
-        if (price(frameLength(protectedView.cost + lineCost(candidate), protectedView.rows.length + candidate.length), boundary) <= target) {
-            ledger = candidate; listedKeep = keep;
+    const sizeLists = (reserved: number, reservedRows: number) => {
+        let ledger: TranscriptRecord[] = lists.records, listedKeep = maxListLines;
+        if (price(frameLength(protectedView.cost + reserved + lineCost(ledger), protectedView.rows.length + reservedRows + ledger.length), boundary) > target) {
+            ledger = [];
+            listedKeep = 0;
+            for (let keep = 0; keep <= Math.min(maxListLines, Math.max(lists.files.length, lists.actions.length)); keep++) {
+                const candidate = [...actionRecords(lists.actions, keep), ...ledgerRecords(lists.files, keep)];
+                if (price(frameLength(protectedView.cost + reserved + lineCost(candidate), protectedView.rows.length + reservedRows + candidate.length), boundary) <= target) {
+                    ledger = candidate; listedKeep = keep;
+                }
+            }
         }
+        return { ledger, listedKeep };
+    };
+    let { ledger, listedKeep } = sizeLists(0, 0);
+    const roomAfter = (listed: TranscriptRecord[]) => maxSummaryCharacters - lineCost([...protectedView.kept, ...listed]) - (suffix.length - DIALOGUE_SUFFIX.length);
+    let orders = ordersAt(boundary, roomAfter(ledger));
+    // When the lists leave too little room for the newest order, the orders are reserved first and the lists shrink: a list line keeps
+    // its recall pointer, a clipped order hides the rules the agent works under (1.16.5).
+    const whole = ordersAt(boundary);
+    if (orders?.[0] && whole?.[0] && orders[0].text !== whole[0].text) {
+        ({ ledger, listedKeep } = sizeLists(lineCost(whole), whole.length));
+        orders = whole;
     }
-    }
+    const ordersCost = orders ? lineCost(orders) : 0;
     const mandatory = new Set([...protectedView.whole].filter(index => {
         const row = users.find(row => row.index === index);
         return row?.message.role === "user" && isTextOnly(row.message.content);
@@ -427,7 +440,6 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // below its size. It is paid from the summary, up to what the native tail leaves of that size, and is reserved before the dialogue fills.
     let crossingRound: TranscriptRecord | undefined;
     const summaryRoom = maxSummaryCharacters - fixedCost - (suffix.length - DIALOGUE_SUFFIX.length);
-    const orders = ordersAt(boundary, summaryRoom), ordersCost = orders ? lineCost(orders) : 0;
     const maxBriefChars = Math.max(0, summaryRoom - ordersCost);
     if (boundary === preferredBoundary && (preferredBoundary > originalBoundary || budgetCut) && boundary < entries.length) {
         const crossing = entries.slice(0, boundary).findLastIndex(entry => !(entry.type === "message" && entry.message.role === "toolResult"));

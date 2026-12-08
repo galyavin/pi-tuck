@@ -3,6 +3,14 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.16.5]
+
+### Fixed
+
+- A cut keeps the newest order whole. When a long tool run filled the summary, pi-tuck sized the action and file lists first and gave the
+  order only the room that was left, so it could hide the rules the agent works under and still run over its target. The order is now
+  reserved first, and the lists shrink to fit; every list line still points to its record.
+
 ## [1.16.4]
 
 ### Fixed
