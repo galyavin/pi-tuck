@@ -6,8 +6,8 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { DEFAULT_CUT_AT } from '../src/budget';
 
 // Record the options and startup warnings from the extension entry point.
-const state = vi.hoisted(() => ({ options: [] as { cutAt?: number }[], footers: 0, runPolicies: 0 }));
-vi.mock('../src/footer', () => ({ installFooter: vi.fn(() => { state.footers++; }) }));
+const state = vi.hoisted(() => ({ options: [] as { cutAt?: number }[], footers: 0, runPolicies: 0, showCost: undefined as boolean | undefined }));
+vi.mock('../src/footer', () => ({ installFooter: vi.fn((_pi: unknown, _cut: unknown, showCost?: boolean) => { state.footers++; state.showCost = showCost; }) }));
 vi.mock('../src/run-policy', () => ({ installRunPolicy: vi.fn(() => { state.runPolicies++; }) }));
 vi.mock('../src/compaction', () => ({
 	installCompaction: vi.fn(async (_pi: unknown, options: { cutAt?: number }) => { state.options.push(options); return {}; }),
@@ -103,6 +103,18 @@ test('the footer is on by default; {"footer": false} turns it off; anything else
 	const bad = await load('{"footer": "off"}');
 	expect(bad.footers).toBe(1);
 	expect(bad.notices.map(n => n.message)).toEqual([`pi-tuck: ${bad.path} footer must be true or false; showing pi-tuck's footer.`]);
+});
+
+test('the cost is hidden by default; {"showCost": true} shows it; anything else warns and keeps it hidden', async () => {
+	await load(undefined);
+	expect(state.showCost).toBe(false);
+	await load('{"showCost": true}');
+	expect(state.showCost).toBe(true);
+	await load('{"showCost": false}');
+	expect(state.showCost).toBe(false);
+	const bad = await load('{"showCost": "yes"}');
+	expect(state.showCost).toBe(false);
+	expect(bad.notices.map(n => n.message)).toEqual([`pi-tuck: ${bad.path} showCost must be true or false; the cost stays hidden.`]);
 });
 
 test('the soft deadline is on by default; {"softJobs": false} turns it off; anything else warns and keeps it', async () => {

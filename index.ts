@@ -42,7 +42,7 @@ export default async function (pi: ExtensionAPI) {
 		return;
 	}
 	const handle = await installCompaction(pi, { cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model });
-	if (settings.footer !== false) installFooter(pi, ctx => handle.cutPoint(ctx));
+	if (settings.footer !== false) installFooter(pi, ctx => handle.cutPoint(ctx), settings.showCost === true);
 	installConfigCheck(pi, { agentDir: getAgentDir() });
 	// Cold-cache cut: Chat Completions providers without a built-in base (models.json servers) stream through this wrapper. It changes a
 	// request only on a server whose streams show llama-server timings; every other request passes through unchanged.
@@ -88,7 +88,7 @@ export default async function (pi: ExtensionAPI) {
 	});
 }
 
-type Settings = { cutAt?: number; cacheSensitiveModels?: string[]; llamaContinuation?: LlamaContinuation; footer?: boolean; softJobs?: boolean; error?: string };
+type Settings = { cutAt?: number; cacheSensitiveModels?: string[]; llamaContinuation?: LlamaContinuation; footer?: boolean; showCost?: boolean; softJobs?: boolean; error?: string };
 const modelRef = (value: unknown) => typeof value === "string" && /^[^/]+\/.+/.test(value);
 function readSettings(path: string): Settings {
 	let text: string;
@@ -110,6 +110,8 @@ function readSettings(path: string): Settings {
 			else if (c !== undefined) warnings.push(`${path} llamaContinuation requires a provider/model identifier in model, a positive safe integer extraTokens, and an integer deadlineMs from 1 to 2147483647; native continuation is off.`);
 			if (typeof value.footer === "boolean") settings.footer = value.footer;
 			else if (value.footer !== undefined) warnings.push(`${path} footer must be true or false; showing pi-tuck's footer.`);
+			if (typeof value.showCost === "boolean") settings.showCost = value.showCost;
+			else if (value.showCost !== undefined) warnings.push(`${path} showCost must be true or false; the cost stays hidden.`);
 			if (typeof value.softJobs === "boolean") settings.softJobs = value.softJobs;
 			else if (value.softJobs !== undefined) warnings.push(`${path} softJobs must be true or false; the soft deadline stays on.`);
 			if (warnings.length) settings.error = warnings.join(" ");

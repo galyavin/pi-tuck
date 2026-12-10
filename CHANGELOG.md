@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.17.1]
+
+### Changed
+
+- The footer no longer shows the $ cost by default. Set `"showCost": true` in `pi-tuck.json` to show it again. Nothing else in the footer changes.
+
 ## [1.17.0]
 
 ### Added

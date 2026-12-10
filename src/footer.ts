@@ -4,7 +4,7 @@ import { tuckCuts } from "./status.js";
 
 /**
  * pi-tuck's footer in place of Pi's: the folder and branch line, then how full the context is against pi-tuck's trim point (a full bar
- * means pi-tuck trims), the trim count once there is one, the cost when there is one, and the model; other extensions' statuses below. The figures are computed only after
+ * means pi-tuck trims), the trim count once there is one, the cost when there is one and showCost is on, and the model; other extensions' statuses below. The figures are computed only after
  * a reply, a trim, or a model or thinking change, and cached; a render reads the cache and Pi's own cached branch and statuses. It reads;
  * it changes nothing the model sees.
  */
@@ -81,12 +81,12 @@ export function footerLines(f: FooterFigures, width: number, theme: FooterTheme,
 }
 
 /** Replace Pi's footer while a UI is present. `cutPoint` is the compactor's own trim point (the number `/tuck` shows). */
-export function installFooter(pi: ExtensionAPI, cutPoint: (ctx: ExtensionContext) => number | undefined): void {
+export function installFooter(pi: ExtensionAPI, cutPoint: (ctx: ExtensionContext) => number | undefined, showCost = false): void {
 	let figures: FooterFigures | undefined;
 	let redraw: (() => void) | undefined;
 	const refresh = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		try { figures = footerFigures(ctx, cutPoint(ctx), pi.getThinkingLevel?.()); redraw?.(); } catch { /* an ended session keeps the last figures */ }
+		try { figures = footerFigures(ctx, cutPoint(ctx), pi.getThinkingLevel?.()); if (!showCost) figures.cost = 0; redraw?.(); } catch { /* an ended session keeps the last figures */ }
 	};
 	const show = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
