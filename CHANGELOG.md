@@ -3,6 +3,17 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.17.0]
+
+### Added
+
+- A long bash command no longer stalls the session. An untimed command still running after 15 minutes (`PI_SOFTJOB_DEADLINE_S` sets the
+  seconds) moves to the background: the tool call returns with the output so far and a log path, the job keeps running, and Pi sends the
+  agent a message when it ends. Commands with a timeout set by the agent keep Pi's normal hard kill. This applies in the terminal UI and
+  RPC mode only. Set `"softJobs": false` in `pi-tuck.json` to keep Pi's stock bash.
+- Unattended `pi-run` jobs (`PI_RUN_POLICY=1`) get their rules enforced in the same module: a default bash timeout, no detached
+  processes, write limits, no git, and secret-named variables hidden from commands.
+
 ## [1.16.5]
 
 ### Fixed
