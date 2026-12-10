@@ -98,8 +98,9 @@ const SETUP_SIZE = 24_000;
  *  Measured off a run with a token-exact system prompt, so a cell that names a setup of 24,000 carries a request whose setup part measures 24,000; the
  *  setup table prints the measured floor beside the setup each cell asked for, which is the check that holds. The fixture's `system` option does not
  *  count what a real setup counts: it sizes the prompt with `text()`, whose items are 13 characters against the 24 the estimator's length count
- *  assumes, so the prompt comes out at about 0.6 of the number asked for. A setup cell asks for `systemTokens` instead. */
-const SETUP_SCHEMA = 52;
+ *  assumes, so the prompt comes out at about 0.6 of the number asked for. A setup cell asks for `systemTokens` instead. Pi 1.9.1 added a line
+ *  naming the model to every system prompt (about 25 tokens), which put the 24,000 cell over a cut-cadence step where plain Pi also cuts every turn. */
+const SETUP_SCHEMA = 82;
 /** What a probe assumes a request costs before any conversation at a given setup: the setup the cell names plus the round that produced the message.
  *  The probe replaces it with the guard's own measure, which is what every room rule in this file is judged on. */
 const SETUP_OVERHEAD = 1_500;
