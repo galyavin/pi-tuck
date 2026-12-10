@@ -156,6 +156,12 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const currentPosition = entries.findIndex(entry => entry.id === currentId &&
         (entry.type === "custom_message" || entry.type === "message" && entry.message.role === "user"));
     const current = entries[currentPosition];
+    // The newest custom message after the newest user prompt (a background-job notice or another extension's steer) rides whole like
+    // that prompt, with its entry ID as its recall pointer, until a user prompt follows it. Text only, so the quote delivers all of it.
+    const lastUserAt = entries.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
+    const noticeAt = entries.findLastIndex(entry => entry.type === "custom_message");
+    const notice = noticeAt > lastUserAt && entries[noticeAt]!.id !== current?.id && resolvable(entries[noticeAt]!) ? entries[noticeAt] : undefined;
+    const steerNotice = notice?.type === "custom_message" && isTextOnly(notice.content) && textOf(notice.content).length ? notice : undefined;
     // Anchor the actual first source only; a native omission never promotes a later prompt.
     const firstUser = branch.find(entry => entry.type === "message" && entry.message.role === "user");
     const firstUserPosition = entries.findIndex(entry => entry.id === firstUser?.id && entry.type === "message");
@@ -307,6 +313,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         };
         if (latestPosition >= 0 && latestPosition < boundary && latestTextOnly) add(latest!, Infinity);
         if (currentPosition >= 0 && currentPosition < boundary && current?.id !== latest?.id) add(current!, Infinity);
+        if (steerNotice && noticeAt < boundary) add(steerNotice, Infinity);
         for (const entry of anchors) if (entry.id !== latest?.id && entry.id !== current?.id && positions.get(entry.id)! < boundary) add(entry, entry.id === firstUser?.id ? firstTurnCap : length);
         const omissions: TranscriptRecord[] = [];
         for (const role of ["user", "assistant", "toolResult"] as const) {
@@ -457,7 +464,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         imageLabels.set(row.index, new Set(row.message.content.flatMap(part => part.type === "image" ? [`[image: ${part.mimeType}]`] : [])));
     const compiledBoundary = boundary;
     // A protected custom prompt uses its native entry ID in the same anchoring/movement path as indexed user prompts.
-    const sourceKey = (record: TranscriptRecord) => current?.type === "custom_message" && record.sourceEntryId === current.id ? current.id : record.sourceIndex;
+    const customKey = (id: string | undefined) => id !== undefined && (current?.type === "custom_message" && id === current.id || id === steerNotice?.id);
+    const sourceKey = (record: TranscriptRecord) => customKey(record.sourceEntryId) ? record.sourceEntryId : record.sourceIndex;
     const keptResults: TranscriptRecord[] = [...orders ?? []], thinking: TranscriptRecord[] = [];
     const assemble = (compiled: string, at = compiledBoundary) => {
         const split = compiled ? splitSummary(compiled) : undefined;
@@ -467,7 +475,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
             row.kind === "excerpt" && row.role === record.role && sourceKey(row) === sourceKey(record) && row.text.startsWith(record.text!) && row.text.length >= record.text!.length)).map(sourceKey));
         const anchored = new Set(protectedView.kept.map(sourceKey));
         const moved = new Set(rows.filter(row => row.position >= at && row.position < compiledBoundary).map(row =>
-            current?.type === "custom_message" && row.id === current.id ? row.id : row.index));
+            customKey(row.id) ? row.id : row.index));
         const records = [...inputRecords.filter(record => {
             const key = sourceKey(record);
             if (key !== undefined && moved.has(key)) return false;
