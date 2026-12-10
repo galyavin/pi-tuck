@@ -15,6 +15,11 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 - Unattended `pi-run` jobs (`PI_RUN_POLICY=1`) get their rules enforced in the same module: a default bash timeout, no detached
   processes, write limits, no git, and secret-named variables hidden from commands.
 
+### Fixed
+
+- A cut keeps the newest notice since your last prompt whole, such as a background job's result or another extension's message. At a
+  tight budget, the summary could drop it with no trace, and the agent then lost the result.
+
 ## [1.16.5]
 
 ### Fixed
