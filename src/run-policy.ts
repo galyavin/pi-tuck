@@ -149,6 +149,8 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
 
 /** The soft deadline for long bash commands, and the rules of unattended pi-run jobs (PI_RUN_POLICY=1). */
 export function installRunPolicy(pi: ExtensionAPI): void {
+	// Windows keeps stock bash: the job control below (process groups, ps) is Unix-only, and Pi kills trees with taskkill there.
+	if (process.platform === "win32") return;
 	const { createBashToolDefinition } = pipkg;
 	if (typeof createBashToolDefinition !== "function" || typeof pipkg.createLocalBashOperations !== "function" || typeof pipkg.getShellConfig !== "function")
 		throw new Error("this Pi does not expose its bash tool to extensions");
