@@ -13,6 +13,7 @@ vi.mock('node:child_process', { spy: true });
 vi.mock('node:fs/promises', { spy: true });
 
 const nativePlatform = process.platform;
+const hasLsof = (process.env.PATH ?? '').split(':').some((dir) => dir !== '' && existsSync(join(dir, 'lsof'))); // the live-child check needs lsof; without it cleanup keeps everything
 let home: string, agent: string, root: string, marker: string, notices: string[], ctx: ExtensionContext;
 beforeEach(async () => {
     // Keep Unix socket paths within the OS limit even when the system temp folder has a long name.
@@ -198,7 +199,7 @@ test.each(['pids', 'failed', 'missing', 'timeout', 'stderr', 'thrown'] as const)
     expect(spawn).not.toHaveBeenCalled();
 });
 
-test.skipIf(nativePlatform === 'win32')('a candidate held open by a live child stays while an idle candidate goes', { timeout: 120_000 }, async () => {
+test.skipIf(nativePlatform === 'win32' || !hasLsof)('a candidate held open by a live child stays while an idle candidate goes', { timeout: 120_000 }, async () => {
     const index = directory('index');
     directory('python');
     const { execFile: actual } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
