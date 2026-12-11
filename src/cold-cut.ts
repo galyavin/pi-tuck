@@ -18,6 +18,9 @@ export const COLD_MIN_PAIRS = 3;
 export const COLD_SHRINK = 0.9;
 /** A request whose server sends no progress report in this time is passed on unchanged. */
 export const COLD_REPORT_MS = 15_000;
+/** Guard 3: a cold cut fires only once the prompt reaches this share of the normal trigger line. Below it the rebuild is short, and a deep
+ * cut would cost more context than the prefill it saves. */
+export const COLD_FLOOR_SHARE = 0.5;
 /** The receipt reason of a cold-cache cut. */
 export const COLD_CUT_REASON = "cold-cut";
 

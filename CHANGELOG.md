@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.17.2]
+
+### Fixed
+
+- A cold-cache trim now waits until the request is at least half the size at which pi-tuck would trim anyway. Before, a server whose cache was lost, for example because several sessions share it, or because a model's chat template drops earlier thinking on each new prompt, could trim a small context deeply and cost the model work it had to redo. Nothing else changes.
+
 ## [1.17.1]
 
 ### Changed

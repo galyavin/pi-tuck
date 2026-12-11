@@ -24,7 +24,7 @@ import { MAX_RECALL_CHARACTERS, MAX_RECALL_ENTRY_ID_CHARACTERS, MAX_RECALL_QUERY
 import { tuck, tuckDraft, tuckObservedDraft, tuckRecall } from "./tuck.js";
 import { thrashing } from "./thrash.js";
 import { leanInputs, leanLine, leanRework } from "./lean.js";
-import { COLD_CUT_REASON, COLD_HIT_SHARE, hitShare, lastCutWasCold, warmSinceColdCut, type ColdArm } from "./cold-cut.js";
+import { COLD_CUT_REASON, COLD_FLOOR_SHARE, COLD_HIT_SHARE, hitShare, lastCutWasCold, warmSinceColdCut, type ColdArm } from "./cold-cut.js";
 import { CONTINUATION_CACHE_MISS, LOADED_VERSION, statusText } from "./status.js";
 import { ImageRecallInput, historyImage, historyAround } from "./history-image.js";
 import { notify } from "./notify.js";
@@ -542,6 +542,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const line = Math.max(band, thrash ?? 0);
             return lean !== undefined && lean < line ? "lean" : thrash !== undefined && thrash > band ? "thrash" : undefined;
         } catch { return undefined; }
+    };
+    // The line the window triggers cut at (the band or the thrash line), without the lean line; Infinity when unknown, so nothing fires.
+    const normalLine = (ctx: ExtensionContext): number => {
+        try { const { room } = limits(ctx); return Math.max(decisionBand(ctx, room), triggerLine(ctx, room) ?? 0); } catch { return Infinity; }
     };
     const fits = (tokens: number, limit: number, ctx: ExtensionContext) => corrected(tokens, ctx) < limit;
     // The saved conversation and a cut's quantities are counted by the one function the guard counts with (strict, as the context hook is).
@@ -1402,7 +1406,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (standDown(ctx) || !active() || failure() || run?.phase !== "admitted" || view(ctx).pending) return undefined;
         const inputs = leanInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
         const charge = inputs.rereads + (price === undefined ? 0 : leanRework(inputs, price));
-        if (!(cold > charge)) return undefined;
+        if (!(cold > charge) || !(total >= COLD_FLOOR_SHARE * normalLine(ctx))) return undefined;
         const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
         const decision = decide(room, band, true);
         const kept = decision.kind === "cut" ? corrected(reducedTokens(project(decision)), ctx) : Infinity;

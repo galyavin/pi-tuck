@@ -18,6 +18,8 @@ const base: Options = {
 	lean: { kept: 3_000, growth: 0, replies: 9, cached: true },
 	compaction: { requestReserve: undefined, cacheSensitiveModels: [MODEL] },
 };
+// A context above the cold floor (half the normal trigger line) and below that line.
+const big: Options = { ...base, complete: 80_000 };
 const tokens = (context: TranscriptContext) => context.messages.reduce((n, m) => n + (m.role === 'system' ? 0 : estimateTokens(m as never)), 0);
 
 /** Runs one prompt; at request `at` the server reports `progress(measured)`. */
@@ -44,7 +46,7 @@ async function cold(options: Options, progress: (measured: number) => { total: n
 }
 
 test('a cold start on a warm branch is cut: the cut request goes at once, its calibration pairs with it, and the boundary saves the cut', async () => {
-	const { r, armed, sent, state, persisted } = await cold(base, measured => ({ total: measured, cache: 0 }));
+	const { r, armed, sent, state, persisted } = await cold(big, measured => ({ total: measured, cache: 0 }));
 	expect(r.faults, r.probe).toEqual([]);
 	expect(armed[1], r.probe).toBe(true);
 	expect(r.cuts, r.probe).toBe(1);
@@ -60,6 +62,17 @@ test('a cold start on a warm branch is cut: the cut request goes at once, its ca
 	expect(persisted.find(e => e.id === entry.id)?.details, r.probe).toEqual(entry.details);
 });
 
+test('a cold start below the floor (half the normal trigger line) is not cut, however cold; above it the same branch is cut', async () => {
+	const small = await cold(base, measured => ({ total: measured, cache: 0 }));
+	expect(small.r.faults, small.r.probe).toEqual([]);
+	expect(small.armed[1], small.r.probe).toBe(true);
+	expect(small.r.cuts, small.r.probe).toBe(0);
+	const large = await cold(big, measured => ({ total: measured, cache: 0 }));
+	expect(large.r.faults, large.r.probe).toEqual([]);
+	expect(large.r.cuts, large.r.probe).toBe(1);
+	expect(receiptOf(large.r.entries[0]!).reason, large.r.probe).toBe(COLD_CUT_REASON);
+});
+
 test('a warm start, or a cold part smaller than what the cut keeps, is not cut', async () => {
 	for (const cache of [(n: number) => n, (n: number) => n - 1_000]) {
 		const { r, armed } = await cold(base, measured => ({ total: measured, cache: cache(measured) }));
@@ -70,13 +83,13 @@ test('a warm start, or a cold part smaller than what the cut keeps, is not cut',
 });
 
 test('on a priced model the cold part must also pay for the rework a cut causes (W); on a free model W is 0', async () => {
-	const lean = { ...base.lean!, output: 2_000 };
+	const lean = { ...base.lean!, output: 4_000 };
 	const priced = (input: number, output: number) => ({ ...base.limits!, cost: { input, output, cacheRead: input / 10, cacheWrite: 0 } }) as never;
-	const free = await cold({ ...base, lean, limits: priced(0, 0) }, measured => ({ total: measured, cache: 0 }));
+	const free = await cold({ ...big, lean, limits: priced(0, 0) }, measured => ({ total: measured, cache: 0 }));
 	expect(free.r.faults, free.r.probe).toEqual([]);
 	expect(free.r.cuts, free.r.probe).toBe(1);
-	// W = 4.3 x (0.1 x 3k + 0 + 5 x 2k), about 44k: more than the cold part of this 40k context.
-	const paid = await cold({ ...base, lean, limits: priced(1, 5) }, measured => ({ total: measured, cache: 0 }));
+	// W = 4.3 x (0.1 x 3k + 0 + 5 x 4k), about 87k: more than the cold part of this 80k context.
+	const paid = await cold({ ...big, lean, limits: priced(1, 5) }, measured => ({ total: measured, cache: 0 }));
 	expect(paid.r.faults, paid.r.probe).toEqual([]);
 	expect(paid.armed[1], paid.r.probe).toBe(true);
 	expect(paid.r.cuts, paid.r.probe).toBe(0);
