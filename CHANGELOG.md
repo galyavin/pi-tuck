@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.17.3]
+
+### Fixed
+
+- A cut now keeps files the agent wrote or edited since the last prompt whole, while they fit.
+
 ## [1.17.2]
 
 ### Fixed
