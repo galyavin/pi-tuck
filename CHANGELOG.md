@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.18.0]
+
+### Added
+
+- `"modelCheck": false` in `pi-tuck.json` turns off the start-up questions about differences between `models.json` and the server. The findings still show in `/tuck`, and `models.json` is never changed.
+
 ## [1.17.3]
 
 ### Fixed

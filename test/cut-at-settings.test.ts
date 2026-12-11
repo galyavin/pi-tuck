@@ -6,8 +6,9 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { DEFAULT_CUT_AT } from '../src/budget';
 
 // Record the options and startup warnings from the extension entry point.
-const state = vi.hoisted(() => ({ options: [] as { cutAt?: number }[], footers: 0, runPolicies: 0, showCost: undefined as boolean | undefined }));
+const state = vi.hoisted(() => ({ options: [] as { cutAt?: number }[], footers: 0, runPolicies: 0, showCost: undefined as boolean | undefined, ask: undefined as boolean | undefined }));
 vi.mock('../src/footer', () => ({ installFooter: vi.fn((_pi: unknown, _cut: unknown, showCost?: boolean) => { state.footers++; state.showCost = showCost; }) }));
+vi.mock('../src/config-check', () => ({ installConfigCheck: vi.fn((_pi: unknown, deps: { ask?: boolean }) => { state.ask = deps.ask; }) }));
 vi.mock('../src/run-policy', () => ({ installRunPolicy: vi.fn(() => { state.runPolicies++; }) }));
 vi.mock('../src/compaction', () => ({
 	installCompaction: vi.fn(async (_pi: unknown, options: { cutAt?: number }) => { state.options.push(options); return {}; }),
@@ -127,4 +128,14 @@ test('the soft deadline is on by default; {"softJobs": false} turns it off; anyt
 	const bad = await load('{"softJobs": "off"}');
 	expect(bad.runPolicies).toBe(1);
 	expect(bad.notices.map(n => n.message)).toEqual([`pi-tuck: ${bad.path} softJobs must be true or false; the soft deadline stays on.`]);
+});
+
+test('the models.json questions are on by default; {"modelCheck": false} turns them off; anything else warns and keeps them', async () => {
+	await load(undefined);
+	expect(state.ask).toBe(true);
+	await load('{"modelCheck": false}');
+	expect(state.ask).toBe(false);
+	const bad = await load('{"modelCheck": "never"}');
+	expect(state.ask).toBe(true);
+	expect(bad.notices.map(n => n.message)).toEqual([`pi-tuck: ${bad.path} modelCheck must be true or false; the models.json questions stay on.`]);
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyPatch, checkModel, editText, findings, serverModel, stripComments, CONFIG_CHECK_ENTRY, serverEfforts, installConfigCheck } from '../src/config-check';
@@ -81,7 +81,7 @@ test('apply with comments in models.json: nothing written, the exact edit shown'
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-function session(dir: string, opts: { hasUI: boolean; answers?: boolean[]; body?: unknown; provider?: string; registry?: unknown }) {
+function session(dir: string, opts: { hasUI: boolean; answers?: boolean[]; body?: unknown; provider?: string; registry?: unknown; ask?: boolean }) {
 	const entries: { customType: string; data: unknown }[] = [], notices: string[] = [], asked: string[] = [], urls: string[] = [], auths: unknown[] = [];
 	const answers = [...(opts.answers ?? [])];
 	const model = { ...oldConfig, provider: opts.provider ?? 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
@@ -92,7 +92,7 @@ function session(dir: string, opts: { hasUI: boolean; answers?: boolean[]; body?
 	};
 	const pi = { appendEntry: (customType: string, data: unknown) => { entries.push({ customType, data }); } };
 	const fetch = (async (url: string, init: { headers: unknown }) => { urls.push(url); auths.push(init.headers); return new Response(JSON.stringify(opts.body ?? current)); }) as never;
-	return { run: () => checkModel(pi as never, ctx as never, { agentDir: dir, fetch, now: () => new Date('2026-11-26T05:30:00Z') }), entries, notices, asked, urls, auths };
+	return { run: () => checkModel(pi as never, ctx as never, { agentDir: dir, fetch, now: () => new Date('2026-11-26T05:30:00Z'), ask: opts.ask }), entries, notices, asked, urls, auths };
 }
 
 test('without a UI: the findings go to the session and /tuck, nothing to stdout or stderr, nothing written', async () => {
@@ -135,6 +135,17 @@ test('with a UI: yes edits models.json and says restart; no is remembered for th
 	const fourth = session(dir, { hasUI: true, body: changed });
 	await fourth.run();
 	expect(fourth.asked).toHaveLength(2);
+});
+
+test('modelCheck off: no question even with a UI; the findings still go to the session and the efforts are read', async () => {
+	const dir = temp(), path = modelsFile(dir), before = readFileSync(path, 'utf8');
+	const s = session(dir, { hasUI: true, ask: false });
+	await s.run();
+	expect(s.asked).toEqual([]);
+	expect(s.entries.at(-1)!.data).toMatchObject({ model: 'mac-studio/main', outcome: 'not asked (modelCheck off)' });
+	expect(readFileSync(path, 'utf8')).toBe(before);
+	expect(existsSync(join(dir, 'pi-tuck.json'))).toBe(false);
+	expect(serverEfforts.get('mac-studio/main')).toEqual(['high', 'xhigh']);
 });
 
 test('a remembered no keeps the rest of pi-tuck.json', async () => {

@@ -118,7 +118,8 @@ export function rememberNo(settingsPath: string, ref: string, finding: Finding):
 	writeFileSync(settingsPath, JSON.stringify({ ...value, configCheck: all }, null, 2) + "\n");
 }
 
-export interface CheckDeps { agentDir: string; fetch?: typeof fetch; now?: () => Date }
+/** ask false (pi-tuck.json "modelCheck": false): never ask; the findings still go to the session and /tuck. */
+export interface CheckDeps { agentDir: string; fetch?: typeof fetch; now?: () => Date; ask?: boolean }
 
 /** One check of the session's model. Resolves when done; never throws. */
 export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: ExtensionContext, deps: CheckDeps): Promise<void> {
@@ -144,7 +145,7 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		const open = findings(model as never, server).filter(f => no[f.kind] !== f.server);
 		if (!open.length) return;
 		const lines = open.map(f => f.question.replace(/\?$/, "."));
-		if (!ctx.hasUI) { pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: "not asked (no UI)" }); return; }
+		if (deps.ask === false || !ctx.hasUI) { pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: deps.ask === false ? "not asked (modelCheck off)" : "not asked (no UI)" }); return; }
 		const accepted: Finding[] = [];
 		for (const f of open) {
 			if (await ctx.ui.confirm(`pi-tuck: ${ref} in models.json`, f.question)) accepted.push(f);

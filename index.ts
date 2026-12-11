@@ -43,7 +43,7 @@ export default async function (pi: ExtensionAPI) {
 	}
 	const handle = await installCompaction(pi, { cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model });
 	if (settings.footer !== false) installFooter(pi, ctx => handle.cutPoint(ctx), settings.showCost === true);
-	installConfigCheck(pi, { agentDir: getAgentDir() });
+	installConfigCheck(pi, { agentDir: getAgentDir(), ask: settings.modelCheck !== false });
 	// Cold-cache cut: Chat Completions providers without a built-in base (models.json servers) stream through this wrapper. It changes a
 	// request only on a server whose streams show llama-server timings; every other request passes through unchanged.
 	let coldError: string | undefined;
@@ -88,7 +88,7 @@ export default async function (pi: ExtensionAPI) {
 	});
 }
 
-type Settings = { cutAt?: number; cacheSensitiveModels?: string[]; llamaContinuation?: LlamaContinuation; footer?: boolean; showCost?: boolean; softJobs?: boolean; error?: string };
+type Settings = { cutAt?: number; cacheSensitiveModels?: string[]; llamaContinuation?: LlamaContinuation; footer?: boolean; showCost?: boolean; softJobs?: boolean; modelCheck?: boolean; error?: string };
 const modelRef = (value: unknown) => typeof value === "string" && /^[^/]+\/.+/.test(value);
 function readSettings(path: string): Settings {
 	let text: string;
@@ -114,6 +114,8 @@ function readSettings(path: string): Settings {
 			else if (value.showCost !== undefined) warnings.push(`${path} showCost must be true or false; the cost stays hidden.`);
 			if (typeof value.softJobs === "boolean") settings.softJobs = value.softJobs;
 			else if (value.softJobs !== undefined) warnings.push(`${path} softJobs must be true or false; the soft deadline stays on.`);
+			if (typeof value.modelCheck === "boolean") settings.modelCheck = value.modelCheck;
+			else if (value.modelCheck !== undefined) warnings.push(`${path} modelCheck must be true or false; the models.json questions stay on.`);
 			if (warnings.length) settings.error = warnings.join(" ");
 			return settings;
 		}
