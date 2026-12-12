@@ -1,11 +1,13 @@
 import { expect, test } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { ServerCapacity, WINDOW_STATUS } from '../src/server-capacity';
 import { llamaContinuationStream } from '../src/llama-continuation';
 import { coldCutStream } from '../src/cold-cut';
+/** A real /api/show from a stock Ollama 0.40.22 on automatic context sizing (no OLLAMA_CONTEXT_LENGTH, no num_ctx): no serving_context_length. */
+const AUTO = JSON.parse(readFileSync(new URL('./fixtures/ollama-show-auto-0.40.22.json', import.meta.url), 'utf8')) as Record<string, unknown>;
 
 // The P3.3 contract (stefan 16:21Z, adopted by the CEO 2026-12-12): one snapshot per run; a verified window is kept, visibly stale, until
 // newer definitive evidence; everything unverified is warned once per stretch; requests are byte-identical without a verified window.
@@ -337,13 +339,13 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
             : x < 0.85 ? { kind: 'transient' } : 'hold';
     };
     const transientShow = () => pick([() => { throw new TypeError('fetch failed'); }, () => json('', 503), () => json({ error: 'x' }, 404), () => json('', 408),
-        () => json('', 429), () => json({}), () => json({ model_info: {} }), () => json({ details: [] }), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301),
+        () => json('', 429), () => json({}), () => json({ error: 'unavailable' }), () => json({ model_info: {} }), () => json({ details: { family: 'llama' }, model_info: {} }), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301),
         () => json({ serving_context_length: 8192, remote_host: [] }), () => json({ serving_context_length: 8192, remote_model: 7 }),
         () => json({ serving_context_length: pick([8192, 131_072]) }, 206), () => json({ serving_context_length: 8192, remote_host: 'r' }, 206),
         () => json({ serving_context_length: 8192, remote_host: ' ' }), () => json({ serving_context_length: 8192, remote_model: '' }),
         () => json({ serving_context_length: 131_072, remote_host: null }), () => json({ serving_context_length: 8192, remote_model: null })]);
     const respond = (outcome: Outcome): Response => outcome.kind === 'verified' ? json({ serving_context_length: outcome.limit })
-        : outcome.kind === 'unknown' ? pick([() => json({ serving_context_length: 0 }), () => json({ details: { family: 'llama' }, model_info: {} })])() : outcome.kind === 'remote' ? json({ serving_context_length: 8192, remote_model: 'x' })
+        : outcome.kind === 'unknown' ? pick([() => json({ serving_context_length: 0 }), () => json(AUTO)])() : outcome.kind === 'remote' ? json({ serving_context_length: 8192, remote_model: 'x' })
         : transientShow()();
     const fetchImpl = (async (url: string) => {
         // The root ends nothing once a limit is verified: then any other answer is transient (a stale keep). Read when the check starts.
@@ -420,7 +422,7 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
 
 test("/tuck takes the window line from the owner only: an old notice for another model on the branch is not replayed", async () => {
     const { statusText } = await import('../src/status');
-    const branch = [{ type: 'custom', customType: 'pi-tuck-server-window', data: { model: 'ollama/other', text: 'pi-tuck: Ollama did not report a fixed context size for other.' } }];
-    expect(statusText({ version: 'x', active: true, branch: branch as never, cutAt: undefined })).not.toContain('did not report a fixed context size');
+    const branch = [{ type: 'custom', customType: 'pi-tuck-server-window', data: { model: 'ollama/other', text: 'pi-tuck: Ollama the context limit Ollama uses for other is unknown.' } }];
+    expect(statusText({ version: 'x', active: true, branch: branch as never, cutAt: undefined })).not.toContain('is unknown');
     expect(statusText({ version: 'x', active: true, branch: branch as never, cutAt: undefined, serverWindow: 'Server window: 8,192 tokens' })).toContain('Server window: 8,192 tokens');
 });

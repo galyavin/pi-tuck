@@ -7,7 +7,7 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ### Added
 
-- Ollama's real context window. When the session's model is served by a local Ollama defined in `models.json`, pi-tuck asks the server, at the start of each prompt, how large a context it actually serves for that model. If that is smaller than the `contextWindow` in `models.json`, pi-tuck trims for the server's window, Pi sends requests sized for it, and the reply limit goes in `max_tokens`, the field Ollama enforces. Before, Ollama silently dropped the oldest messages of a request longer than its window. Ollama reports this window from version 0.40.20, and only when a fixed context size is set (`OLLAMA_CONTEXT_LENGTH` or `num_ctx`); otherwise a warning says so and how to set one. The footer shows "window unconfirmed" while the server's window is not known, and "window check stale" while a re-check has not answered and the last answer is still used. Other servers and models are unchanged.
+- Ollama's real context window. For local Ollama 0.40.20+ with a fixed context size, pi-tuck plans against the smaller of Pi's window and the server's verified limit. With automatic sizing or an older server, it warns and uses Pi's configured window. Prompt size is still estimated. This covers a model whose provider is defined in `models.json` with the `openai-completions` API; with a verified limit, the reply limit goes in `max_tokens`, the field Ollama enforces. The footer shows "window unconfirmed" while the server's limit is unknown or the check has not answered, and "window check stale" while a re-check has not answered and the last verified limit is still used. Other servers and models are unchanged.
 
 ## [1.18.1]
 

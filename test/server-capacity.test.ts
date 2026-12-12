@@ -1,11 +1,13 @@
 import { expect, test, vi } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ServerCapacity, ollamaEvidence, OLLAMA_CONTEXT_DOCS, SERVER_WINDOW_ENTRY, WINDOW_STATUS } from '../src/server-capacity';
 import { customEndpoint } from '../src/config-check';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { footerFigures } from '../src/footer';
+/** A real /api/show from a stock Ollama 0.40.22 on automatic context sizing (no OLLAMA_CONTEXT_LENGTH, no num_ctx): no serving_context_length. */
+const AUTO = JSON.parse(readFileSync(new URL('./fixtures/ollama-show-auto-0.40.22.json', import.meta.url), 'utf8')) as Record<string, unknown>;
 
 // llama.cpp's refusal body, captured from a real llama-server (bee, 2026-12-12) with a 2,048-token context.
 const LLAMA_REFUSAL = '{"error":{"code":400,"message":"request (18919 tokens) exceeds the available context size (2048 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":18919,"n_ctx":2048}}';
@@ -58,15 +60,17 @@ test('Ollama evidence is a whitelist: definitive answers resolve, anything else 
     expect(await read(OLLAMA, { json: { serving_context_length: 8192 } })).toEqual({ kind: 'verified', limit: 8192 });
     expect(await read(OLLAMA, { json: { serving_context_length: 0 } })).toEqual({ kind: 'unknown' }); // an explicit 0: Ollama, no fixed limit
     // No field in a complete show (an Ollama before 0.40.20, or automatic sizing, which omits it): Ollama, no fixed limit
-    expect(await read(OLLAMA, { json: { details: { family: 'llama' }, model_info: {} } })).toEqual({ kind: 'unknown' });
+    expect(await read(OLLAMA, { json: AUTO })).toEqual({ kind: 'unknown' });
     expect(await read(OLLAMA, { json: { serving_context_length: 8192, remote_host: 'https://ollama.com' } })).toEqual({ kind: 'remote' });
     expect(await read({ text: '{"version":"0.40.22"}' }, { json: { serving_context_length: 8192 } })).toEqual({ kind: 'notOllama' });
     expect(await read({ text: '<!doctype html>' }, 'network')).toEqual({ kind: 'notOllama' }); // a 2xx root that is not Ollama's: no /api/show
     const nothing: [Reply, Reply][] = [
         ['network', OLLAMA], [{ status: 503, text: '' }, OLLAMA], [{ status: 404, text: 'Not Found' }, OLLAMA], [{ status: 301, text: '' }, OLLAMA],
         [OLLAMA, 'network'], [OLLAMA, { status: 404, json: { error: 'model not found' } }], [OLLAMA, { status: 408, text: '' }], [OLLAMA, { status: 429, text: '' }],
-        [OLLAMA, { json: {} }], [OLLAMA, { json: { model_info: {} } }], [OLLAMA, { json: { details: [] } }], [OLLAMA, { json: { details: null } }],
-        [OLLAMA, { json: { serving_context_length: null, details: {} } }], [OLLAMA, { json: { serving_context_length: '8192' } }], [OLLAMA, { json: { serving_context_length: 8192.5 } }],
+        [OLLAMA, { json: {} }], [OLLAMA, { json: { error: 'unavailable' } }], [OLLAMA, { json: { model_info: {} } }], [OLLAMA, { json: { details: { format: 'gguf' } } }],
+        [OLLAMA, { json: { details: { family: 'llama' }, model_info: {} } }], [OLLAMA, { json: { details: [], model_info: {} } }],
+        [OLLAMA, { json: { details: { format: 'gguf' }, model_info: [] } }], [OLLAMA, { json: { details: null, model_info: {} } }],
+        [OLLAMA, { json: { ...AUTO, serving_context_length: null } }], [OLLAMA, { json: { ...AUTO, serving_context_length: '8192' } }], [OLLAMA, { json: { serving_context_length: '8192' } }], [OLLAMA, { json: { serving_context_length: 8192.5 } }],
         [OLLAMA, { json: [] }], [OLLAMA, { text: '{"serving_context_length": 81' }], // truncated JSON
         [OLLAMA, () => Promise.resolve(new Response(new ReadableStream({ start: c => c.error(new DOMException('The operation timed out.', 'TimeoutError')) })))], // a body that errors
     ];
@@ -106,22 +110,54 @@ test('a verified window at or above the declared one: planning unchanged, the ca
     expect(capacity.describe(m as never)).toBe("Server window: 262,144 tokens, verified from Ollama; models.json's 131,072 fits.");
 });
 
-test.each([['an explicit 0', { serving_context_length: 0 }], ['no field (older Ollama, or automatic sizing)', { details: { family: 'llama' }, model_info: {} }]])('local Ollama with no stated limit, %s: two reads once, then none; one true notice per stretch, with the docs link', async (_, body) => {
+test.each([['an explicit 0', { serving_context_length: 0 }], ['no field (older Ollama, or automatic sizing)', AUTO]])('local Ollama with no stated limit, %s: asked every run; one notice per stretch, with the remedy and the docs link', async (_, body) => {
     const { calls, fetchImpl } = server(OLLAMA, { json: body });
     const entries: unknown[] = [];
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, appendEntry: (type, data) => entries.push({ type, data }) });
     const { ctx, notices, statuses } = context();
     for (let run = 0; run < 30; run++) await capacity.prepare(ctx);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(60); // the check never stops while the limit is unknown: root and show, every run
     expect(statuses.get(WINDOW_STATUS)).toBe('window unconfirmed');
-    expect(notices).toEqual([`pi-tuck: Ollama did not report a fixed context size for qwen. It reports one only on Ollama 0.40.20 or newer with a fixed size set (OLLAMA_CONTEXT_LENGTH or num_ctx). Pi is planning for 131,072 tokens from models.json; if the server's window is smaller, it may silently drop earlier messages. Set a fixed context size, or set contextWindow in models.json to match, then restart Pi: ${OLLAMA_CONTEXT_DOCS}`]);
+    expect(notices).toEqual([`pi-tuck: the context limit Ollama uses for qwen is unknown. Pi is planning for 131,072 tokens from models.json; if the server's window is smaller, it may silently drop earlier messages. Set a fixed context size on the server (OLLAMA_CONTEXT_LENGTH or num_ctx), or set contextWindow in models.json to match it: ${OLLAMA_CONTEXT_DOCS}`]);
     expect(entries).toEqual([{ type: SERVER_WINDOW_ENTRY, data: { model: 'ollama/qwen', text: notices[0] } }]);
     expect(capacity.describe(ctx.model)).toContain('did not state a fixed limit');
     capacity.resetSession(ctx); // a new stretch: the status clears, the check runs again, the notice comes again
     expect(statuses.get(WINDOW_STATUS)).toBeUndefined();
     await capacity.prepare(ctx);
     expect(notices).toHaveLength(2);
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(62);
+});
+
+test('a real automatic-sizing show (Ollama 0.40.22): unknown when fresh and after a verified limit; a fixed size set later is found', async () => {
+    let answer: unknown = AUTO;
+    const { fetchImpl } = server(OLLAMA, () => Promise.resolve(new Response(JSON.stringify(answer))));
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
+    const { ctx, notices, statuses } = context();
+    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.get(WINDOW_STATUS) ?? 'fresh']; };
+    expect(await at()).toEqual([131_072, 'window unconfirmed']); // fresh, automatic sizing
+    expect(notices.at(-1)).toContain('is unknown');
+    answer = { ...AUTO, serving_context_length: 8192 }; // the user sets a fixed size; no restart
+    expect(await at()).toEqual([8192, 'fresh']);
+    answer = AUTO; // back to automatic sizing: a verified limit no longer holds
+    expect(await at()).toEqual([131_072, 'window unconfirmed']);
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
+    expect(notices.join('\n')).not.toContain('did not complete');
+});
+
+test('verified, then an empty 200 {}, then recovery: a stale keep, never unknown, then verified again', async () => {
+    let answer: unknown = { serving_context_length: 8192 };
+    const { fetchImpl } = server(OLLAMA, () => Promise.resolve(new Response(JSON.stringify(answer))));
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
+    const { ctx, statuses } = context();
+    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.get(WINDOW_STATUS) ?? 'fresh']; };
+    expect(await at()).toEqual([8192, 'fresh']);
+    for (const empty of [{}, { error: 'unavailable' }]) {
+        answer = empty;
+        expect(await at()).toEqual([8192, 'window check stale']);
+        expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toEqual({ max_tokens: 100 });
+    }
+    answer = { serving_context_length: 8192 };
+    expect(await at()).toEqual([8192, 'fresh']);
 });
 
 test('no notice for a remote model, a non-Ollama server or a built-in provider; a built-in provider makes no request', async () => {
@@ -201,10 +237,12 @@ test('8192, then a timeout, then 4096, then unknown; a failed read is stale, nev
     expect(await at()).toEqual([4096, 'fresh']);
     answer = 'network';
     expect(await at()).toEqual([4096, 'window check stale']);
-    answer = { json: { details: { family: 'llama' }, model_info: {} } }; // automatic sizing omits the field: the unknown path, with its warning
+    answer = { json: AUTO }; // automatic sizing omits the field: the unknown path, with its warning
     expect(await at()).toEqual([131_072, 'window unconfirmed']);
     expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
-    expect(notices.at(-1)).toContain('did not report a fixed context size');
+    expect(notices.at(-1)).toContain('is unknown');
+    answer = 'network'; // unknown keeps probing; a failed probe leaves it unknown, never stale
+    expect(await at()).toEqual([131_072, 'window unconfirmed']);
     expect(notices.join('\n')).not.toContain('did not complete');
 });
 
