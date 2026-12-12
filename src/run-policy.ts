@@ -117,14 +117,24 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOpe
 				logStream?.end();
 				return Promise.reject(err);
 			}
-			const job: Job = { pgid: child.pid!, killed: false, closed: false };
+			// A spawn that failed has no pid and may have no pipes: nothing to register, signal or time. Its error arrives on the next tick; close the log once and fail the call.
+			if (child.pid === undefined) {
+				let failed = false;
+				return new Promise((_done, fail) => child.on("error", (err) => {
+					if (failed) return;
+					failed = true;
+					child.stdout?.destroy(); child.stderr?.destroy(); logStream!.end();
+					fail(err);
+				}));
+			}
+			const job: Job = { pgid: child.pid, killed: false, closed: false };
 			gen.jobs.add(job);
 			installExitHandlers();
 			const startedAt = Date.now();
 			let background = false;
 			const feed = (data: Buffer) => { if (!logDead) logStream!.write(data); if (!background) onData(data); };
-			child.stdout!.on("data", feed);
-			child.stderr!.on("data", feed);
+			child.stdout?.on("data", feed);
+			child.stderr?.on("data", feed);
 			const onAbort = () => stop(job); // Esc before the deadline kills the whole group
 			signal?.addEventListener("abort", onAbort, { once: true });
 			// The one cleanup. Every path calls it; the first caller wins and the rest do nothing.
@@ -133,7 +143,7 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOpe
 				job.closed = true;
 				clearTimeout(job.timer);
 				gen.jobs.delete(job);
-				child.stdout!.destroy(); child.stderr!.destroy();
+				child.stdout?.destroy(); child.stderr?.destroy();
 				if (!logDead) logStream!.end();
 				signal?.removeEventListener("abort", onAbort);
 				return true;
@@ -151,8 +161,8 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOpe
 						done({ exitCode });
 					}, 150);
 				});
-				// Only a failed spawn ends the job here; an error on a started child leaves it in the kill and sweep set.
-				child.on("error", (err) => { if (child.pid === undefined && close()) fail(err); });
+				// An error on a started child does not end the job: it stays in the kill and sweep set, and the exit path settles it.
+				child.on("error", () => {});
 
 				// At the deadline the call returns, with the output so far (already in Pi's accumulator) and a note.
 				job.timer = setTimeout(() => {

@@ -135,14 +135,22 @@ test('a spawn that throws after the log exists closes the log once and rejects',
 	expect(kills()).toBe(0);
 });
 
-test('a failed spawn (no pid) rejects and cleans up once; an error on a started child leaves it in the kill set', async () => {
-	const h = host(), failed = start(h, undefined, fakeChild(null));
-	failed.child.emit('error', new Error('ENOENT'));
-	expect(await failed.result).toBe(-1);
-	expect([failed.log.ended.mock.calls.length, vi.getTimerCount()]).toEqual([1, 0]);
-	failed.child.emit('error', new Error('again'));
-	expect(failed.log.ended).toHaveBeenCalledTimes(1);
-	const live = start(h);
+test.each([true, false])('a failed spawn (no pid, pipes %s): the real error is heard, the log closes once, nothing is registered or signalled', async pipes => {
+	const h = host(), child = fakeChild(null), log = fakeLog();
+	if (!pipes) Object.assign(child, { stdout: null, stderr: null });
+	mock.spawn.mockReturnValueOnce(child); mock.log.mockReturnValueOnce(log);
+	const outcome = h.op().exec('cmd', '.', { onData: () => {} }).then(() => 'ok', (e: Error) => e.message);
+	expect(child.listenerCount('error')).toBeGreaterThan(0);
+	expect(vi.getTimerCount()).toBe(0);
+	h.shutdown(); // arrives before the error event
+	child.emit('error', new Error('spawn EMFILE'));
+	child.emit('error', new Error('again'));
+	expect(await outcome).toBe('spawn EMFILE');
+	expect([log.ended.mock.calls.length, kills()]).toEqual([1, 0]);
+});
+
+test('an error on a started child leaves it in the kill set until it exits', async () => {
+	const h = host(), live = start(h);
 	live.child.emit('error', new Error('kill failed'));
 	expect(live.log.ended).not.toHaveBeenCalled();
 	h.shutdown();
