@@ -209,6 +209,8 @@ test.each([
     ['show 206 with a remote host', () => json({ serving_context_length: 8192, remote_host: 'r' }, 206), 'show'],
     ['show 200 with a whitespace remote host', () => json({ serving_context_length: 8192, remote_host: '  ' }), 'show'],
     ['show 200 with an empty remote model', () => json({ serving_context_length: 8192, remote_model: '' }), 'show'],
+    ['show 200 with a null remote host and a larger limit', () => json({ serving_context_length: 131_072, remote_host: null }), 'show'],
+    ['show 200 with a null remote model', () => json({ serving_context_length: 8192, remote_model: null }), 'show'],
 ] as const)('stefan 16:37Z: after a verified 8192, %s never evicts it: a visible stale keep on that run, verified again on the next healthy one', async (_name, odd, where) => {
     const dir = agentDir(); writeModels(dir);
     let bad = false;
@@ -338,7 +340,8 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
         () => json('', 429), () => json({}), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301),
         () => json({ serving_context_length: 8192, remote_host: [] }), () => json({ serving_context_length: 8192, remote_model: 7 }),
         () => json({ serving_context_length: pick([8192, 131_072]) }, 206), () => json({ serving_context_length: 8192, remote_host: 'r' }, 206),
-        () => json({ serving_context_length: 8192, remote_host: ' ' }), () => json({ serving_context_length: 8192, remote_model: '' })]);
+        () => json({ serving_context_length: 8192, remote_host: ' ' }), () => json({ serving_context_length: 8192, remote_model: '' }),
+        () => json({ serving_context_length: 131_072, remote_host: null }), () => json({ serving_context_length: 8192, remote_model: null })]);
     const respond = (outcome: Outcome): Response => outcome.kind === 'verified' ? json({ serving_context_length: outcome.limit })
         : outcome.kind === 'unknown' ? json({ serving_context_length: 0 }) : outcome.kind === 'remote' ? json({ serving_context_length: 8192, remote_model: 'x' })
         : transientShow()();

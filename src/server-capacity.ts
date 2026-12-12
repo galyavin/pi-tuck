@@ -53,9 +53,9 @@ export async function ollamaShow(endpoint: Endpoint, fetchImpl: Fetch, signal?: 
     const body = JSON.parse(await response.text()) as unknown;
     if (!body || typeof body !== "object" || Array.isArray(body)) return proves("/api/show body");
     const show = body as Record<string, unknown>;
-    // A remote model is named by a non-blank string. Ollama omits the fields when empty, so an absent field is no claim, and anything
-    // else (blank, whitespace, not a string) is malformed.
-    const remote = [show.remote_host, show.remote_model].filter(v => v !== undefined && v !== null);
+    // A remote model is named by a non-blank string. Ollama omits the fields when empty, so only an absent field is no claim; anything
+    // else (null, blank, whitespace, not a string) is malformed.
+    const remote = [show.remote_host, show.remote_model].filter(v => v !== undefined);
     if (remote.some(v => typeof v !== "string" || !v.trim())) return proves("remote fields");
     if (remote.length) return { kind: "remote" };
     const limit = show.serving_context_length;
