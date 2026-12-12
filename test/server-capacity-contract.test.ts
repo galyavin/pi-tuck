@@ -48,11 +48,11 @@ const boundary = async (capacity: ServerCapacity) => {
     const { streamSimple } = await import('@earendil-works/pi-ai/api/openai-completions');
     return capacity.provider(coldCutStream(streamSimple as never, () => undefined));
 };
-const sendThrough = async (capacity: ServerCapacity, model: Model<Api>, prompt: string) => {
+const sendThrough = async (capacity: ServerCapacity, model: Model<Api>, prompt: string, onPayload?: (payload: unknown) => unknown) => {
     const sent: { url: string; body: Record<string, unknown> }[] = [];
     const wire = (async (url: string, init?: RequestInit) => { sent.push({ url, body: JSON.parse(String(init?.body)) }); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }); }) as unknown as typeof fetch;
     for await (const _ of (await boundary(capacity))(model as never, { messages: [{ role: 'user', content: prompt, timestamp: 0 }] } as never,
-        { apiKey: 'K', fetch: wire, maxRetries: 0 } as never)) { /* drain */ }
+        { apiKey: 'K', fetch: wire, maxRetries: 0, onPayload } as never)) { /* drain */ }
     expect(sent).toHaveLength(1);
     return sent[0]!;
 };
@@ -205,6 +205,10 @@ test.each([
     ['root 206 partial', () => new Response('Ollama is run', { status: 206 }), 'root'],
     ['root 200 {}', () => json({}), 'root'],
     ['show remote_host: []', () => json({ serving_context_length: 8192, remote_host: [] }), 'show'],
+    ['show 206 with a parseable larger limit', () => json({ serving_context_length: 131_072 }, 206), 'show'],
+    ['show 206 with a remote host', () => json({ serving_context_length: 8192, remote_host: 'r' }, 206), 'show'],
+    ['show 200 with a whitespace remote host', () => json({ serving_context_length: 8192, remote_host: '  ' }), 'show'],
+    ['show 200 with an empty remote model', () => json({ serving_context_length: 8192, remote_model: '' }), 'show'],
 ] as const)('stefan 16:37Z: after a verified 8192, %s never evicts it: a visible stale keep on that run, verified again on the next healthy one', async (_name, odd, where) => {
     const dir = agentDir(); writeModels(dir);
     let bad = false;
@@ -281,6 +285,25 @@ test('one deadline spans the registry lookup and the check: slow stages cannot a
     expect(capacity.model(model)).toBe(model); // the check did not finish in time: nothing is borrowed this run
 });
 
+test.each(['resetModel', 'resetSession'] as const)('stefan 16:51Z: a %s during the payload hooks leaves the admitted request whole (clamp and max_tokens); the next one honours it', async reset => {
+    const dir = agentDir(); writeModels(dir);
+    const capacity = new ServerCapacity({ agentDir: dir, waitMs: 50,
+        fetch: (async (url: string) => url.endsWith('/api/show') ? json({ serving_context_length: 8192 }) : json('Ollama is running')) as unknown as typeof fetch });
+    const model = candidate('max_completion_tokens');
+    const { ctx } = session(() => model, () => A);
+    await capacity.prepare(ctx);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    // Pi's own hooks run inside the request's onPayload; the reset lands while they are awaited.
+    const hooks = async () => { await gate; return undefined; };
+    const pending = sendThrough(capacity, model, 'hi', hooks);
+    await tick(5);
+    capacity[reset](ctx);
+    release();
+    expect((await pending).body).toEqual(await reference(model, 'hi', 8192));
+    expect((await sendThrough(capacity, model, 'hi')).body).toEqual(await reference(model, 'hi'));
+});
+
 // ---- The state machine, against an independent reference ----
 
 /** A small deterministic generator (mulberry32). */
@@ -313,7 +336,9 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
     };
     const transientShow = () => pick([() => { throw new TypeError('fetch failed'); }, () => json('', 503), () => json({ error: 'x' }, 404), () => json('', 408),
         () => json('', 429), () => json({}), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301),
-        () => json({ serving_context_length: 8192, remote_host: [] }), () => json({ serving_context_length: 8192, remote_model: 7 })]);
+        () => json({ serving_context_length: 8192, remote_host: [] }), () => json({ serving_context_length: 8192, remote_model: 7 }),
+        () => json({ serving_context_length: pick([8192, 131_072]) }, 206), () => json({ serving_context_length: 8192, remote_host: 'r' }, 206),
+        () => json({ serving_context_length: 8192, remote_host: ' ' }), () => json({ serving_context_length: 8192, remote_model: '' })]);
     const respond = (outcome: Outcome): Response => outcome.kind === 'verified' ? json({ serving_context_length: outcome.limit })
         : outcome.kind === 'unknown' ? json({ serving_context_length: 0 }) : outcome.kind === 'remote' ? json({ serving_context_length: 8192, remote_model: 'x' })
         : transientShow()();

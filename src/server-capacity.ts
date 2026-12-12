@@ -48,13 +48,15 @@ const proves = (what: string): never => { throw new Error(`no evidence: ${what}`
 export async function ollamaShow(endpoint: Endpoint, fetchImpl: Fetch, signal?: AbortSignal): Promise<Evidence> {
     const response = await fetchImpl(`${endpoint.root}/api/show`, { method: "POST", headers: { ...endpoint.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ model: endpoint.id }), redirect: "manual", signal });
-    if (!ok(response)) proves(`/api/show ${response.status}`);
+    // Only a complete answer: a 206 is partial, so even a parseable body in it proves nothing.
+    if (response.status !== 200 || response.type === "opaqueredirect") proves(`/api/show ${response.status}`);
     const body = JSON.parse(await response.text()) as unknown;
     if (!body || typeof body !== "object" || Array.isArray(body)) return proves("/api/show body");
     const show = body as Record<string, unknown>;
-    // A remote model is named by a non-empty string; an absent or empty field is no claim, and anything else is malformed.
-    const remote = [show.remote_host, show.remote_model].filter(v => v !== undefined && v !== null && v !== "");
-    if (remote.some(v => typeof v !== "string")) return proves("remote fields");
+    // A remote model is named by a non-blank string. Ollama omits the fields when empty, so an absent field is no claim, and anything
+    // else (blank, whitespace, not a string) is malformed.
+    const remote = [show.remote_host, show.remote_model].filter(v => v !== undefined && v !== null);
+    if (remote.some(v => typeof v !== "string" || !v.trim())) return proves("remote fields");
     if (remote.length) return { kind: "remote" };
     const limit = show.serving_context_length;
     if (limit === 0) return { kind: "unknown" };
@@ -69,6 +71,14 @@ export async function ollamaEvidence(endpoint: Endpoint, fetchImpl: Fetch, signa
     if (!ok(response)) proves(`root ${response.status}`);
     if (await response.text() !== "Ollama is running") return verified ? proves("root text after a verified limit") : { kind: "notOllama" };
     return ollamaShow(endpoint, fetchImpl, signal);
+}
+
+/** A body's reply cap moved to max_tokens, the one cap field Ollama enforces; undefined when there is nothing to move. */
+function translate(payload: unknown): Record<string, unknown> | undefined {
+    const body = payload as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || typeof body.max_completion_tokens !== "number") return undefined;
+    const { max_completion_tokens: cap, ...rest } = body;
+    return { ...rest, max_tokens: typeof body.max_tokens === "number" ? Math.min(body.max_tokens, cap as number) : cap };
 }
 
 /** Everything a verification belongs to that needs no network: provider, model, API, declared window, base URL and the models.json
@@ -174,10 +184,12 @@ export class ServerCapacity {
         return ((model: Model, context: never, options?: { onPayload?: (payload: unknown, model: Model) => unknown }) => {
             const s = this.wire(model);
             if (!s) return stream(model as never, context, options as never);
+            // One request, one snapshot: the clamp and the translation both use `s`, captured now. A reset during the hooks' await
+            // applies to later requests, never half of this one.
             const sent = s.lowered ? { ...model, contextWindow: s.limit } : model;
             return stream(sent as never, context, { ...options, onPayload: async (payload: unknown, actual: Model) => {
                 const next = await options?.onPayload?.(payload, actual);
-                return this.payload(next ?? payload, actual) ?? next;
+                return (this.covers(actual, s) ? translate(next ?? payload) : undefined) ?? next;
             } } as never);
         }) as unknown as F;
     }
@@ -221,10 +233,7 @@ export class ServerCapacity {
     /** A request on the verified endpoint, lowered or not, gets its reply cap in max_tokens, the one cap field Ollama enforces; Pi's
      * max_completion_tokens alone would reach Ollama as no cap at all. Every other payload is unchanged. */
     payload(payload: unknown, model: Model | undefined): Record<string, unknown> | undefined {
-        const body = payload as Record<string, unknown> | null;
-        if (!this.wire(model) || !body || typeof body !== "object" || typeof body.max_completion_tokens !== "number") return undefined;
-        const { max_completion_tokens: cap, ...rest } = body;
-        return { ...rest, max_tokens: typeof body.max_tokens === "number" ? Math.min(body.max_tokens, cap as number) : cap };
+        return this.wire(model) ? translate(payload) : undefined;
     }
 
     /** For /tuck: the window state for this model now, if there is one to report. */
@@ -251,9 +260,13 @@ export class ServerCapacity {
     /** This run's snapshot when a provider request is for it: the same model and run, sent to the verified endpoint's base. */
     private wire(model: Model | undefined): Snapshot | undefined {
         const s = this.snapshot;
-        if (!model || !s || s.generation !== this.generation || s.ref !== `${model.provider}/${model.id}` || s.api !== model.api
-            || (model.baseUrl ?? "").replace(/\/+$/, "") !== s.wire) return undefined;
-        return model.contextWindow === s.declared || model.contextWindow === s.limit ? s : undefined;
+        return s && s.generation === this.generation && this.covers(model, s) ? s : undefined;
+    }
+
+    /** True when a provider request's model is for snapshot `s`: the same model and API, sent to its verified base, with its window. */
+    private covers(model: Model | undefined, s: Snapshot): boolean {
+        return !!model && s.ref === `${model.provider}/${model.id}` && s.api === model.api && (model.baseUrl ?? "").replace(/\/+$/, "") === s.wire
+            && (model.contextWindow === s.declared || model.contextWindow === s.limit);
     }
 
     private forget(): void {
