@@ -99,6 +99,8 @@ export interface Options {
  thinkingChars?: (request: number) => number;
  /** Exhaust the real Pi request cap with thinking only, with no text or tool call. */
  thinkingOnlyLength?: (request: number) => boolean;
+ /** The reply to request N, as recorded: its content and stop reason replace the scripted reply. */
+ recordedReply?: (request: number) => { content: AssistantMessage['content']; stopReason: AssistantMessage['stopReason'] } | undefined;
  /** Another extension, present beside the compactor: it appends N boundary entries at every turn end. */
  turnEndEntries?: number;
  /** A host extension that patches a system-prompt section in `before_agent_start`, as an engine adds the current iteration's packet: called with the
@@ -662,7 +664,8 @@ export async function harness(options: Options) {
    // A model that replays its reasoning sends the thinking text back on the next request, so it counts against the window.
    const thinking = options.thinkingChars?.(state.requests);
    const thinkingStop = options.thinkingOnlyLength?.(state.requests) ?? false;
-   const message = answer(thinkingStop ? [{ type: 'thinking', thinking: sized(request?.maxTokens ?? model.maxTokens) }] :
+   const recorded = options.recordedReply?.(state.requests);
+   const message = recorded ? answer(recorded.content, recorded.stopReason) : answer(thinkingStop ? [{ type: 'thinking', thinking: sized(request?.maxTokens ?? model.maxTokens) }] :
     thinking ? [{ type: 'thinking', thinking: sized(Math.max(1, Math.round(thinking / 4))) }, ...reply] : reply,
     thinkingStop || clippedReply ? 'length' : toolRound ? 'toolUse' : 'stop');
    if (thinkingStop) state.assistantSizes[state.requests - 1] = est(message);

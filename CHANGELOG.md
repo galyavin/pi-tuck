@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.18.1]
+
+### Fixed
+
+- A reply with nothing to act on (no tool call and no answer text, such as a tool call written only inside thinking) no longer ends the run. Pi-tuck sends the same request once more, with no added words, at most once per streak.
+
 ## [1.18.0]
 
 ### Added

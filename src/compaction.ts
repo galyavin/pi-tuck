@@ -145,6 +145,28 @@ export function actNowsInARow(branch: readonly SessionEntry[]): number {
     }
     return count;
 }
+/** A reply with nothing to act on: no tool call and no answer text. Pi would end the run on it as if it were the answer. A length stop is the
+ * cap path (retry, then act-now); aborted and error stops are never continued. */
+export const noActionReply = (message: AgentMessage): boolean => message.role === "assistant" &&
+    message.stopReason !== "length" && message.stopReason !== "aborted" && message.stopReason !== "error" &&
+    !message.content.some(block => block.type === "toolCall" || block.type === "text" && block.text.trim() !== "");
+/** Whether the reply saved as `replyId` is the first reply with nothing to act on since the last reply that acted (a tool call or answer
+ * text) or the last prompt the operator sent. Every reply with nothing to act on counts, a thinking-only cap stop too, so one streak gets
+ * at most one resample, and none after an act-now. Act-now turns, aborted and error replies do not end a streak. Read from the log, so a
+ * restart, /tree or fork keeps it. */
+export function firstNoActionInStreak(branch: readonly SessionEntry[], replyId: string): boolean {
+    let i = branch.length - 1;
+    while (i >= 0 && branch[i]!.id !== replyId) i--;
+    for (i--; i >= 0; i--) {
+        const entry = branch[i]!;
+        if (entry.type !== "message") continue;
+        const message = entry.message;
+        if (message.role === "user") { if (textOf(message.content) !== ACT_NOW) return true; continue; }
+        if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") continue;
+        return message.content.some(block => block.type === "toolCall" || block.type === "text" && block.text.trim() !== "");
+    }
+    return true;
+}
 /** Pi's models.json, shown with ~ for the home folder. */
 function modelsPath(): string {
     try {
@@ -1275,6 +1297,16 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
                 return result?.continue ? result : actNow(event, ctx, result) ?? result;
             }
             run.finishLengthRetry();
+            // A reply with nothing to act on would end the run. Leave it out of the context and send the same request once more: no added words,
+            // no effort change. A second such reply in the same streak ends the run as Pi would.
+            if (noActionReply(event.message) && event.outcome === "completed" && !ctx.signal?.aborted &&
+                event.context.pendingMessages.length === 0 && settingsFor().getCompactionSettings(ctx.model).enabled &&
+                firstNoActionInStreak(ctx.sessionManager.getBranch(), event.messageEntryId)) {
+                const entries: SessionBoundaryDraft[] = [...(atBoundary(event, ctx, "run-end", false)?.entries ?? event.entries),
+                    { type: "context_edit", targetId: event.messageEntryId, replacement: null }];
+                markBoundary(entries);
+                return { entries, continue: true };
+            }
             const decide = event.outcome === "completed" && !ctx.signal?.aborted && event.context.canContinue && event.toolResults.length > 0 &&
                 settingsFor().getCompactionSettings(ctx.model).enabled;
             if (!view(ctx).pending && !decide) return;
