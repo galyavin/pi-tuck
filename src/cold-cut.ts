@@ -76,7 +76,8 @@ export function serverTimings(event: unknown): boolean {
  * `saved`: the branch records that this model's server sent progress reports before (so a resumed branch asks at once); `report` is
  * called on the first report, so the compactor can record it.
  */
-export interface ColdArm { saved: boolean; report(): void; decide(progress: { total: number; cache: number }): TranscriptContext | undefined }
+/** `live`, when given, is asked again once the payload is built: false (compaction switched off, host inactive) releases the stream and leaves the payload unchanged. */
+export interface ColdArm { saved: boolean; live?(): boolean; report(): void; decide(progress: { total: number; cache: number }): TranscriptContext | undefined }
 export type ColdArmFn = (model: Model<Api>, context: TranscriptContext) => ColdArm | undefined;
 
 type Wire = Record<string, unknown>;
@@ -129,6 +130,7 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 				...options, signal,
 				onPayload: async (value, actual) => {
 					const payload = (await options?.onPayload?.(value, actual)) ?? value;
+					if (cold.live && !cold.live()) { release(); return payload; }
 					if (!isWire(payload) || payload.stream !== true || payload.continue_final_message !== undefined || "return_progress" in payload) {
 						release();
 						return payload;

@@ -1451,7 +1451,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             JSON.stringify(context.messages.at(-1)) !== candidate.last) return undefined;
         const server: ProgressServer = { provider: model.provider, api: model.api, id: model.id };
         const saved = savedProgressServer(candidate.ctx.sessionManager.getBranch(), server);
-        return { saved, report: () => { if (!saved) coldReport = server; }, decide: ({ total, cache }) => coldCut(candidate, total, cache) };
+        return { saved, live: () => !(standDown(candidate.ctx) || !active()), report: () => { if (!saved) coldReport = server; }, decide: ({ total, cache }) => coldCut(candidate, total, cache) };
     };
     // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report.
     const coldMark = (model: { provider: string; api: string; id: string }) => { coldReport ??= { provider: model.provider, api: model.api, id: model.id }; };
