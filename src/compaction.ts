@@ -407,7 +407,6 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const paired = calibration.pending; calibration.pending = undefined;
         const key = identityFor(ctx), message = event.message;
         const overflow = message.stopReason === "error" && isContextOverflow(message);
-        if (overflow) capacity?.learnRefusal(message, ctx);
         if (!paired || !key || paired.identity !== key || !active() || failure() || ctx.signal?.aborted || (message.errorMessage && !overflow) ||
             message.provider !== ctx.model?.provider || message.model !== ctx.model.id || message.api !== ctx.model.api ||
             (!overflow && !["stop", "toolUse", "length"].includes(message.stopReason)) ||

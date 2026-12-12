@@ -189,3 +189,20 @@ test('the check started at session start stays pending until the server answers;
 	expect(serverEfforts.get('mac-studio/main')).toEqual(['high', 'xhigh']);
 	expect(configCheck.pendingCheck).toBeUndefined();
 });
+
+test('a request waits for the server data, never for the question to the user', async () => {
+	serverEfforts.clear();
+	const dir = temp(); modelsFile(dir);
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	const handlers: Record<string, (event: unknown, ctx: unknown) => void> = {};
+	const pi = { on: (name: string, handler: (event: unknown, ctx: unknown) => void) => { handlers[name] = handler; }, appendEntry: () => {} };
+	installConfigCheck(pi as never, { agentDir: dir, fetch });
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	let asked = false;
+	handlers.session_start!({}, { hasUI: true, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K' }) },
+		ui: { confirm: () => { asked = true; return new Promise<boolean>(() => {}); }, notify: () => {} } }); // the user never answers
+	await configCheck.pendingCheck;
+	expect(serverEfforts.get('mac-studio/main')).toEqual(['high', 'xhigh']); // the non-Ollama effort data path still feeds requests
+	await vi.waitFor(() => expect(asked).toBe(true));
+	expect(configCheck.pendingCheck).toBeUndefined();
+});

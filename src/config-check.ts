@@ -141,11 +141,9 @@ export async function customEndpoint(ctx: ExtensionContext, agentDir: string): P
 	return { key: `${base}|${ref}|${model.contextWindow}`, ref, id: model.id, base, root: base.replace(/\/v1$/, ""), headers };
 }
 
-/** vLLM's `max_model_len` for an endpoint key, as this process's check read it: the server's per-request limit. */
-export const serverWindows = new Map<string, number>();
-
-/** One check of the session's model. Resolves when done; never throws. */
-export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: ExtensionContext, deps: CheckDeps): Promise<void> {
+/** One check of the session's model. Resolves when done; never throws. `read` is called once the server's data is stored (or there is
+ * none), before any question to the user: requests wait for the data, never for the user. */
+export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: ExtensionContext, deps: CheckDeps, read?: () => void): Promise<void> {
 	try {
 		const model = ctx.model;
 		const endpoint = model ? await customEndpoint(ctx, deps.agentDir) : undefined;
@@ -153,13 +151,11 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		const settingsPath = join(deps.agentDir, "pi-tuck.json"), modelsPath = join(deps.agentDir, "models.json");
 		const response = await (deps.fetch ?? fetch)(`${endpoint.base}/models`, { headers: endpoint.headers, signal: AbortSignal.timeout(10_000) });
 		if (!response.ok) return;
-		const body = await response.json();
-		const server = serverModel(body, model.id);
+		const server = serverModel(await response.json(), model.id);
 		if (!server) return;
-		const maxModelLen = (body as { data?: { id?: unknown; max_model_len?: unknown }[] }).data?.find(m => m?.id === model.id)?.max_model_len;
-		if (Number.isSafeInteger(maxModelLen) && (maxModelLen as number) > 0) serverWindows.set(endpoint.key, maxModelLen as number);
 		const ref = endpoint.ref;
 		if (server.efforts) serverEfforts.set(ref, server.efforts);
+		read?.();
 		const no = declined(settingsPath)[ref] ?? {};
 		const open = findings(model as never, server).filter(f => no[f.kind] !== f.server);
 		if (!open.length) return;
@@ -179,6 +175,7 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		}
 		pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome });
 	} catch { /* a server that does not answer, or an ended session: no check */ }
+	finally { read?.(); }
 }
 
 /** Run the check once per Pi process, in the background: session start never waits for it. */
@@ -187,6 +184,8 @@ export function installConfigCheck(pi: ExtensionAPI, deps: CheckDeps): void {
 	pi.on("session_start", (_event, ctx) => {
 		if (done) return;
 		done = true;
-		pendingCheck = checkModel(pi, ctx, deps).finally(() => { pendingCheck = undefined; });
+		let read!: () => void;
+		const data = pendingCheck = new Promise<void>(resolve => { read = resolve; }).then(() => { if (pendingCheck === data) pendingCheck = undefined; });
+		void checkModel(pi, ctx, deps, read);
 	});
 }

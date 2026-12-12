@@ -7,7 +7,7 @@ import { notify } from "./src/notify";
 import type { LlamaContinuation } from "./src/llama-continuation";
 import { cleanupLegacyFiles } from "./src/legacy-cleanup";
 import { installFooter } from "./src/footer";
-import { installConfigCheck, serverWindows } from "./src/config-check";
+import { installConfigCheck } from "./src/config-check";
 import { ServerCapacity } from "./src/server-capacity";
 import { installRunPolicy } from "./src/run-policy";
 
@@ -42,8 +42,8 @@ export default async function (pi: ExtensionAPI) {
 		});
 		return;
 	}
-	// The server's verified window: planning, the footer and Pi's reply clamp read the model through it.
-	const capacity = new ServerCapacity({ agentDir: getAgentDir(), serverWindow: key => serverWindows.get(key), appendEntry: (type, data) => pi.appendEntry(type, data) });
+	// The server's verified window: planning, the footer, /tuck and every stream (Pi's reply clamp, the continuation) read the model through it.
+	const capacity = new ServerCapacity({ agentDir: getAgentDir(), appendEntry: (type, data) => pi.appendEntry(type, data) });
 	const handle = await installCompaction(pi, { cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model, capacity });
 	if (settings.footer !== false) installFooter(capacity.api(pi), ctx => handle.cutPoint(ctx), settings.showCost === true);
 	installConfigCheck(pi, { agentDir: getAgentDir(), ask: settings.modelCheck !== false });
@@ -73,7 +73,7 @@ export default async function (pi: ExtensionAPI) {
 			if (!native) throw new Error("Pi's Chat Completions provider is unavailable");
 			pi.registerProvider(continuation.model.split("/")[0]!, {
 				api: "openai-completions",
-				streamSimple: llamaContinuationStream(continuation, native),
+				streamSimple: (cont => ((model, context, options) => cont(capacity.model(model), context, options)) as typeof cont)(llamaContinuationStream(continuation, native)),
 			});
 		} catch (error) {
 			continuationError = `pi-tuck: native continuation unavailable: ${String(error)}`;

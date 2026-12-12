@@ -1,38 +1,60 @@
 import { expect, test } from 'vitest';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { harness } from './budget-fixture';
 import { requestBytes } from './request-bytes';
 import { ServerCapacity } from '../src/server-capacity';
 
-/** A capacity owner whose run snapshot is a fixed verified limit, so planning is exercised without a server. */
-class Verified extends ServerCapacity {
- private readonly lowered = new WeakMap<object, object>();
- constructor(private readonly limit: number | undefined) { super({ agentDir: '/nonexistent' }); }
- override async prepare(): Promise<void> {}
- override model<M>(model: M): M {
-  if (!model || this.limit === undefined) return model;
-  if (!this.lowered.has(model as object)) this.lowered.set(model as object, { ...(model as object), contextWindow: this.limit });
-  return this.lowered.get(model as object) as M;
- }
-}
+// llama.cpp's refusal as real Pi's openai-completions stream exposes it (captured from llama-server on bee, 2026-12-12, 2,048-token context).
+const LLAMA_REFUSAL = '400 {"error":{"code":400,"message":"request (18919 tokens) exceeds the available context size (2048 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":18919,"n_ctx":2048}}';
 
-const run = async (window: number, capacity?: ServerCapacity) => {
+/** The real owner, against a fake server, for the harness model defined as a models.json openai-completions provider. */
+const owner = (root: string, servingContextLength?: number) => {
+ const dir = mkdtempSync(join(tmpdir(), 'pi-tuck-capacity-plan-'));
+ writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { 'openai-codex': { baseUrl: 'http://ollama.test:11434/v1', api: 'openai-completions', models: [{ id: 'gpt-6.1-sol' }] } } }));
+ const calls: string[] = [];
+ const fetchImpl = (async (url: string) => {
+  calls.push(url);
+  return url.endsWith('/api/show') ? new Response(JSON.stringify({ serving_context_length: servingContextLength })) : new Response(root);
+ }) as unknown as typeof fetch;
+ return { calls, capacity: new ServerCapacity({ agentDir: dir, fetch: fetchImpl }) };
+};
+
+type Extra = Partial<Parameters<typeof harness>[0]>;
+const run = async (window: number, capacity?: ServerCapacity, extra: Extra = {}) => {
  const requests: unknown[] = [];
  const h = await harness({ at: 'prompt', complete: 60000, limits: { contextWindow: window, maxTokens: 8192 }, host: 0, reserveTokens: 16384, stableHost: true,
-  onWire: ctx => requests.push(structuredClone(ctx)), compaction: { capacity } });
+  modelApi: 'openai-completions', onWire: ctx => requests.push(structuredClone(ctx)), compaction: { capacity }, ...extra });
  try {
   await h.run();
-  expect(h.faults).toEqual([]);
-  return { requests: requests.map(r => requestBytes(r, h.dir)), cuts: h.compactions().length, notices: h.notices };
+  return { requests: requests.map(r => requestBytes(r, h.dir)), cuts: h.compactions().length, faults: [...h.faults], notices: [...h.notices] };
  } finally { await h.cleanup(); }
 };
 
-test('a verified window plans exactly as the same window declared', async () => {
+test('a verified Ollama window plans exactly as the same window declared, through the real owner', async () => {
  const declared = await run(65536);
  expect(declared.cuts).toBeGreaterThan(0);
+ expect(declared.faults).toEqual([]);
  expect((await run(131072)).cuts).toBe(0); // the declared window alone would not cut
- expect(await run(131072, new Verified(65536))).toEqual(declared);
+ const { calls, capacity } = owner('Ollama is running', 65536);
+ expect(await run(131072, capacity)).toEqual(declared);
+ expect(calls.filter(c => c.endsWith('/api/show')).length).toBeGreaterThan(0); // the harness model keeps its catalogue base URL
 });
 
-test('an owner with nothing verified leaves every request byte-identical', async () => {
- expect(await run(131072, new Verified(undefined))).toEqual(await run(131072));
+test('refusing servers stay byte-identical: the captured llama.cpp 400 with the owner present', async () => {
+ const refusing: Extra = { providerWindow: 49152, rejectOverWindow: true, rejectWith: LLAMA_REFUSAL };
+ const { calls, capacity } = owner('llama.cpp server');
+ const today = await run(131072, undefined, refusing);
+ expect(today.notices.join('\n') + today.faults.join('\n')).not.toBe('');
+ expect(await run(131072, capacity, refusing)).toEqual(today);
+ expect(calls.map(c => new URL(c).pathname.endsWith('/api/show'))).toEqual([false]); // the root once: not Ollama, so nothing else
+});
+
+test('a verified window too small to plan in is stated, not run with one-token replies', async () => {
+ const { capacity } = owner('Ollama is running', 4096);
+ const small = await run(131072, capacity);
+ expect(small.requests).toEqual([]);
+ expect(small.faults.join('\n')).toMatch(/cannot fit|exceed/);
+ expect(small).toEqual(await run(4096));
 });

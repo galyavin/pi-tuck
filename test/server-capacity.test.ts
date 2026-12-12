@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ServerCapacity, ollamaEvidence, refusalLimit, OLLAMA_CONTEXT_DOCS, SERVER_WINDOW_ENTRY } from '../src/server-capacity';
+import { ServerCapacity, ollamaEvidence, OLLAMA_CONTEXT_DOCS, SERVER_WINDOW_ENTRY, STALE_STATUS } from '../src/server-capacity';
 import { customEndpoint } from '../src/config-check';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { footerFigures } from '../src/footer';
@@ -17,8 +17,8 @@ const agentDir = (providers: Record<string, unknown> = { ollama: { baseUrl: 'htt
 };
 const model = (over: Record<string, unknown> = {}) => ({ provider: 'ollama', id: 'qwen', api: 'openai-completions', contextWindow: 131_072, maxTokens: 16_384, ...over }) as unknown as Model<Api>;
 const context = (m: Model<Api> = model()) => {
-    const notices: string[] = [];
-    return { notices, ctx: { model: m, hasUI: true, ui: { notify: (text: string) => notices.push(text) },
+    const notices: string[] = [], statuses = new Map<string, string | undefined>();
+    return { notices, statuses, ctx: { model: m, hasUI: true, ui: { notify: (text: string) => notices.push(text), setStatus: (key: string, text: string | undefined) => statuses.set(key, text) },
         modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K' }) } } as unknown as import('@earendil-works/pi-coding-agent').ExtensionContext & { model: Model<Api> } };
 };
 
@@ -68,14 +68,6 @@ test('Ollama evidence: exact root text, then only a positive serving_context_len
     await expect(read(OLLAMA, 'network')).rejects.toThrow();
 });
 
-test('refusal parser: only the captured llama.cpp format gives a limit', () => {
-    expect(refusalLimit(`400 ${LLAMA_REFUSAL}`)).toBe(2048);
-    expect(refusalLimit(LLAMA_REFUSAL.replace('"n_ctx":2048', '"n_ctx":0'))).toBeUndefined();
-    expect(refusalLimit("This model's maximum context length is 8192 tokens. However, you requested 9000 tokens.")).toBeUndefined();
-    expect(refusalLimit('413 Request Entity Too Large')).toBeUndefined();
-    expect(refusalLimit(undefined)).toBeUndefined();
-});
-
 test('verified: planning and the clamp see the lower window; one /api/show per run; Ollama gets max_tokens', async () => {
     const { calls, fetchImpl } = server(OLLAMA, { json: { serving_context_length: 8192 } });
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
@@ -97,7 +89,7 @@ test('verified: planning and the clamp see the lower window; one /api/show per r
     expect(capacity.describe(view.model as never)).toContain('8,192');
 });
 
-test('a server window at or above the declared one changes nothing', async () => {
+test('a verified window at or above the declared one: planning unchanged, the cap still goes out as max_tokens', async () => {
     const { fetchImpl } = server(OLLAMA, { json: { serving_context_length: 262_144 } });
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
     const { ctx } = context();
@@ -105,7 +97,8 @@ test('a server window at or above the declared one changes nothing', async () =>
     const m = ctx.model;
     expect(capacity.model(m)).toBe(m);
     expect((capacity.context(ctx) as { model: object }).model).toBe(m);
-    expect(capacity.payload({ max_completion_tokens: 4000 }, ctx)).toBeUndefined();
+    expect(capacity.payload({ max_completion_tokens: 4000 }, ctx)).toEqual({ max_tokens: 4000 });
+    expect(capacity.describe(m as never)).toContain("models.json's 131,072 fits");
 });
 
 test('unsupported local Ollama: two reads once, then none; one notice per session and model, with the docs link', async () => {
@@ -164,20 +157,91 @@ test('transient failures back off 1, 2, 4… runs and never wait; a timeout wait
     expect(slow.calls).toHaveLength(1); // the running read is reused, not repeated
 });
 
-test('a failed re-check keeps the last verified limit for that run', async () => {
-    let answer: Reply = { json: { serving_context_length: 8192 } };
-    const { fetchImpl } = server(OLLAMA, () => answer === 'network' ? Promise.reject(new TypeError('x')) : Promise.resolve(new Response(JSON.stringify((answer as { json: unknown }).json))));
+test('a re-check that does not answer keeps the last verified window, shown stale; a definitive unknown does not', async () => {
+    let answer: Reply | 'hang' = { json: { serving_context_length: 8192 } };
+    const { fetchImpl } = server(OLLAMA, () => answer === 'network' ? Promise.reject(new TypeError('x')) : answer === 'hang' ? new Promise<Response>(() => {})
+        : Promise.resolve(new Response(JSON.stringify((answer as { json: unknown }).json))));
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, waitMs: 50 });
+    const { ctx, notices, statuses } = context();
+    const window = () => capacity.model(ctx.model).contextWindow;
+    await capacity.prepare(ctx);
+    expect([window(), statuses.get(STALE_STATUS)]).toEqual([8192, undefined]);
+    answer = 'hang'; // timeout
+    await capacity.prepare(ctx);
+    expect([window(), statuses.get(STALE_STATUS)]).toEqual([8192, 'window check stale']);
+    expect(capacity.describe(ctx.model)).toContain('verification is stale');
+    expect(notices.filter(n => n.includes('did not answer'))).toHaveLength(1);
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx)).toEqual({ max_tokens: 100 });
+    answer = { json: { serving_context_length: 4096 } };
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await capacity.prepare(ctx); // the hung read still holds the slot: stale again, never silently rebound
+    expect(window()).toBe(8192);
+}, 10_000);
+
+test('8192, then a timeout, then 4096, then unknown; a failed read is stale, never a rebound', async () => {
+    let answer: Reply | 'hang' = { json: { serving_context_length: 8192 } };
+    let release: (() => void) | undefined;
+    const { fetchImpl } = server(OLLAMA, () => answer === 'network' ? Promise.reject(new TypeError('x'))
+        : answer === 'hang' ? new Promise<Response>(resolve => { release = () => resolve(new Response(JSON.stringify({ serving_context_length: 8192 }))); })
+        : Promise.resolve(new Response(JSON.stringify((answer as { json: unknown }).json))));
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, waitMs: 30 });
+    const { ctx, notices, statuses } = context();
+    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.get(STALE_STATUS) ?? 'fresh']; };
+    expect(await at()).toEqual([8192, 'fresh']);
+    answer = 'hang';
+    expect(await at()).toEqual([8192, 'window check stale']);
+    release!(); await new Promise(resolve => setTimeout(resolve, 0));
+    answer = { json: { serving_context_length: 4096 } };
+    expect(await at()).toEqual([4096, 'fresh']);
+    answer = 'network';
+    expect(await at()).toEqual([4096, 'window check stale']);
+    answer = { json: { serving_context_length: 0 } }; // automatic sizing: the unknown path, with its warning
+    expect(await at()).toEqual([131_072, 'fresh']);
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx)).toBeUndefined();
+    expect(notices.at(-1)).toContain('did not confirm the context limit');
+});
+
+test('an endpoint or config change forgets the verification; credentials never follow a redirect', async () => {
+    const dir = agentDir();
+    const { calls, fetchImpl } = server(OLLAMA, { json: { serving_context_length: 8192 } });
+    const capacity = new ServerCapacity({ agentDir: dir, fetch: fetchImpl });
+    const { ctx } = context();
+    await capacity.prepare(ctx);
+    expect(capacity.model(ctx.model).contextWindow).toBe(8192);
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { ollama: { baseUrl: 'http://other.test:11434/v1', api: 'openai-completions', models: [{ id: 'qwen' }] } } }));
+    const before = calls.length;
+    await capacity.prepare(ctx);
+    expect(calls.slice(before)).toEqual(['GET http://other.test:11434/', 'POST http://other.test:11434/api/show']); // asked again, the new endpoint
+    const inits: RequestInit[] = [];
+    const moved = (async (_url: string, init?: RequestInit) => { inits.push(init!); return new Response('', { status: 302, headers: { location: 'http://evil.test/' } }); }) as unknown as typeof fetch;
+    const redirectedOwner = new ServerCapacity({ agentDir: agentDir(), fetch: moved });
+    await redirectedOwner.prepare(context().ctx);
+    expect(inits.map(i => i.redirect)).toEqual(['manual']);
+    expect(redirectedOwner.model(ctx.model)).toBe(ctx.model);
+});
+
+test('a failed preparation keeps nothing: a broken registry forgets the verified window', async () => {
+    const { fetchImpl } = server(OLLAMA, { json: { serving_context_length: 8192 } });
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
     const { ctx } = context();
     await capacity.prepare(ctx);
-    answer = 'network';
-    await capacity.prepare(ctx);
     expect(capacity.model(ctx.model).contextWindow).toBe(8192);
-    answer = { json: { serving_context_length: 0 } }; // num_ctx removed: no longer verified
+    (ctx as unknown as { modelRegistry: unknown }).modelRegistry = { getApiKeyAndHeaders: async () => { throw new Error('broken'); } };
     await capacity.prepare(ctx);
-    expect(capacity.model(ctx.model).contextWindow).toBe(131_072);
+    expect(capacity.model(ctx.model)).toBe(ctx.model);
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx)).toBeUndefined();
 });
 
+test('the registry lookup is inside the bound', async () => {
+    const { fetchImpl } = server(OLLAMA, { json: { serving_context_length: 8192 } });
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, waitMs: 50 });
+    const { ctx } = context();
+    (ctx as unknown as { modelRegistry: unknown }).modelRegistry = { getApiKeyAndHeaders: () => new Promise(() => {}) };
+    const started = Date.now();
+    await capacity.prepare(ctx);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(capacity.model(ctx.model)).toBe(ctx.model);
+});
 test('a result that lands after a model switch is discarded', async () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -191,52 +255,33 @@ test('a result that lands after a model switch is discarded', async () => {
     expect(capacity.model(ctx.model).contextWindow).toBe(131_072);
 });
 
-test('a refusal in the captured format lowers the window at once; another refusal or model does nothing', async () => {
-    const { fetchImpl } = server({ text: 'llama.cpp' }, { json: {} });
-    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
-    const { ctx } = context();
-    await capacity.prepare(ctx);
-    const m = ctx.model;
-    capacity.learnRefusal({ provider: 'ollama', model: 'qwen', errorMessage: 'maximum context length is 8192 tokens' }, ctx);
-    capacity.learnRefusal({ provider: 'ollama', model: 'other', errorMessage: LLAMA_REFUSAL }, ctx);
-    expect(capacity.model(m)).toBe(m);
-    capacity.learnRefusal({ provider: 'ollama', model: 'qwen', errorMessage: `400 ${LLAMA_REFUSAL}` }, ctx);
-    expect(capacity.model(m).contextWindow).toBe(2048);
-    expect(capacity.payload({ max_completion_tokens: 100 }, ctx)).toBeUndefined(); // max_tokens only on Ollama
-});
-
-test('vLLM max_model_len from the models.json check is a verified limit', async () => {
-    const { fetchImpl } = server({ text: 'vllm' }, { json: {} });
-    let seen: string | undefined;
-    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, serverWindow: key => { seen = key; return 32_768; } });
-    const { ctx } = context();
-    await capacity.prepare(ctx);
-    expect(seen).toContain('ollama/qwen');
-    expect(capacity.model(ctx.model).contextWindow).toBe(32_768);
-});
-
-test.each(['max_completion_tokens', 'max_tokens'] as const)('Pi clamps a tiny verified window and Ollama receives max_tokens (Pi cap field %s)', async field => {
+test.each([
+    ['max_completion_tokens', 131_072], ['max_tokens', 131_072], ['max_completion_tokens', 8192], ['max_tokens', 8192],
+] as const)('Pi clamps to a verified 8192 window and Ollama receives a useful max_tokens (cap field %s, declared %i)', async (field, declaredWindow) => {
     const { streamSimple } = await import('@earendil-works/pi-ai/api/openai-completions');
-    const { fetchImpl } = server(OLLAMA, { json: { serving_context_length: 4096 } });
+    const { fetchImpl } = server(OLLAMA, { json: { serving_context_length: 8192 } });
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
-    const declared = model({ baseUrl: 'http://ollama.test:11434/v1', name: 'qwen', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, compat: { maxTokensField: field } });
+    const declared = model({ contextWindow: declaredWindow, baseUrl: 'http://ollama.test:11434/v1', name: 'qwen', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, compat: { maxTokensField: field } });
     const { ctx } = context(declared);
     await capacity.prepare(ctx);
-    let sent: Record<string, unknown> | undefined;
-    const wire = (async (_url: string, init?: RequestInit) => { sent = JSON.parse(String(init?.body)); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }); }) as unknown as typeof fetch;
-    const events = streamSimple(capacity.model(declared) as never, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] } as never,
-        { apiKey: 'K', fetch: wire, onPayload: (payload: unknown) => capacity.payload(payload, ctx) } as never);
-    for await (const _ of events) { /* drain */ }
-    expect(sent).toBeDefined();
-    expect(sent!.max_completion_tokens).toBeUndefined();
-    expect(sent!.max_tokens).toBeGreaterThan(0);
-    expect(sent!.max_tokens).toBeLessThan(4096);
+    const sent: Record<string, unknown>[] = [];
+    const wire = (async (_url: string, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }); }) as unknown as typeof fetch;
+    for (const text of ['hi', 'x'.repeat(4000)]) { // a short prompt and a settled longer one
+        const events = streamSimple(capacity.model(declared) as never, { messages: [{ role: 'user', content: text, timestamp: 0 }] } as never,
+            { apiKey: 'K', fetch: wire, onPayload: (payload: unknown) => capacity.payload(payload, ctx) } as never);
+        for await (const _ of events) { /* drain */ }
+    }
+    for (const body of sent) {
+        expect(body.max_completion_tokens).toBeUndefined();
+        expect(body.max_tokens).toBeGreaterThanOrEqual(1024); // a useful reply, not a one-token cap
+        expect(body.max_tokens).toBeLessThanOrEqual(8192 - 4096);
+    }
 });
-
-test('consecutive runs through the wrapped registration keep the verified window: changes, failures, resume, custom starts, refusals', async () => {
-    let show: Reply = { json: { serving_context_length: 8192 } };
-    const { fetchImpl } = server(OLLAMA, () => show === 'network' ? Promise.reject(new TypeError('x')) : Promise.resolve(new Response(JSON.stringify((show as { json: unknown }).json))));
-    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
+test('consecutive runs through the wrapped registration keep the verified window: changes, timeouts, resume, custom starts, switches', async () => {
+    let show: Reply | 'hang' = { json: { serving_context_length: 8192 } };
+    const { fetchImpl } = server(OLLAMA, () => show === 'hang' ? new Promise<Response>(() => {}) : show === 'network' ? Promise.reject(new TypeError('x'))
+        : Promise.resolve(new Response(JSON.stringify((show as { json: unknown }).json))));
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, waitMs: 30 });
     type Handler = (event: unknown, ctx: never) => unknown;
     const handlers = new Map<string, Handler>();
     const host = { on: (event: string, handler: Handler) => { handlers.set(event, handler); } };
@@ -246,7 +291,6 @@ test('consecutive runs through the wrapped registration keep the verified window
     const api = capacity.api(host);
     api.on('input', async (_event: unknown, ctx: never) => { await capacity.prepare(ctx); record(ctx); });
     api.on('before_agent_start', async (_event: unknown, ctx: never) => { await capacity.prepare(ctx); record(ctx); });
-    api.on('message_end', (event: unknown, ctx: never) => { capacity.learnRefusal(event as never, ctx); record(ctx); });
     const declared = model();
     const { ctx } = context(declared);
     const turn = async (event = 'input') => { await handlers.get(event)!({}, ctx as never); return seen.at(-1); };
@@ -255,7 +299,7 @@ test('consecutive runs through the wrapped registration keep the verified window
     show = { json: { serving_context_length: 4096 } };
     expect(await turn()).toEqual(at(4096));
     show = 'network';
-    expect(await turn()).toEqual(at(4096)); // a failed re-check keeps the last verified limit
+    expect(await turn()).toEqual(at(4096)); // stale, kept for the same identity
     show = { json: { serving_context_length: 0 } };
     expect(await turn()).toEqual(at(131_072));
     show = { json: { serving_context_length: 8192 } };
@@ -264,11 +308,12 @@ test('consecutive runs through the wrapped registration keep the verified window
     capacity.resetSession(); // resume
     for (let run = 0; run < 3; run++) expect(await turn()).toEqual(at(8192));
     for (let run = 0; run < 3; run++) expect(await turn('before_agent_start')).toEqual(at(8192)); // custom starts
-    await handlers.get('message_end')!({ provider: 'ollama', model: 'qwen', errorMessage: LLAMA_REFUSAL }, ctx as never);
-    expect(seen.at(-1)).toEqual(at(2048));
-    for (let run = 0; run < 3; run++) expect(await turn()).toEqual(at(2048));
+    show = { json: { serving_context_length: 262_144 } }; // equality and above: planning as declared, the cap still translated
+    expect(await turn()).toEqual({ plan: 131_072, stream: 131_072, rewritten: true });
+    show = 'hang';
+    capacity.resetSession(); // a new session must verify again; an unanswered first check protects nothing
+    expect(await turn()).toEqual(at(131_072));
 });
-
 test('the footer shows the verified window, not the one Pi reports from models.json', async () => {
     const { fetchImpl } = server(OLLAMA, { json: { serving_context_length: 8192 } });
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
