@@ -1,6 +1,6 @@
 """Scheduler for the re-measure of retention on pi-tuck 1.0.11 (PREREG-REMEASURE.md): 95 answer sets for each of `tuck` and `tuck-lexical`, with Pi's compaction on.
 Usage: remeasure_scheduler.py            (from anywhere; resumable: a set with an output file is skipped; safe to stop at any moment, only the sets in flight are lost)
-The number of mac-studio lanes is read from runs/remeasure-1011/LANES (default 8) every 20 s and counts every abortcheck.ts job on this machine, so another run of mine shares the total.
+The number of mac-studio lanes is read from runs/remeasure-1011/LANES (default 2, at most 2) every 20 s and counts every abortcheck.ts job on this machine, so another run of mine shares the total.
 At most 2 `tuck` sets (meaning search; the encoder runs on this machine) run at once. Order: cuts 5 to 8 first, then 4 to 1. The server load is sampled every 60 s into load.log."""
 import json
 import os
@@ -30,9 +30,9 @@ def running_total() -> int:
 
 def lanes() -> int:
     try:
-        return int((OUT / "LANES").read_text().strip())
+        return min(2, int((OUT / "LANES").read_text().strip()))  # at most 2 mac-studio lanes (2026-12-12)
     except Exception:
-        return 8
+        return 2
 
 
 def connections() -> int:

@@ -1,13 +1,13 @@
 #!/bin/sh
 # The live gate of the adaptive line (PREREG-ADAPTIVE.md): arm L = L_BUILD, arm O = O_BUILD (defaults: pi-tuck 1.0.12 `e8ffa4c` and the adaptive candidate `882f6f6`), suite w81 (window 81,920,
 # reserve 16,384, Pi's default keepRecentTokens), mac-studio/main at xhigh, 120-turn cap, no wall cap, 3,600 s stall guard. Start it only after the gate's line is in PREREG-ADAPTIVE.md.
-# Starts whole: 4 mac-studio lanes (LANES, default 4; each chain of each arm holds one), so 2 chains run at once and the rest of SESSIONS (default t06 to t10) follow as chains end.
+# Starts whole: 2 mac-studio lanes (LANES, default 2 and at most 2; each chain of each arm holds one), so 1 chain runs at a time and the rest of SESSIONS (default t06 to t10) follow as chains end.
 # The model sha at the start is saved to runs/live81/model-fingerprint-at-start.log; harness/fingerprint_guard.sh then samples every 5 minutes into runs/live81/model-fingerprints.log and stops the gate
 # if a sample carries another sha (a failed sample, such as a 503, does not count); harness/gate_load_sampler.sh logs the lanes and server connections every minute.
 # Usage: harness/run_adaptive_gate.sh   (from anywhere; the model key must be in the environment, as for every live run)
 cd "$(dirname "$0")/.." || exit 1
 L_BUILD=${L_BUILD:-runs/tuck-1.0.12}; O_BUILD=${O_BUILD:-runs/tuck-adaptive-882f6f6}
-ARMS=${ARMS:-LO}; LANES=${LANES:-4}; PAIRS=$((LANES / ${#ARMS})); [ "$PAIRS" -lt 1 ] && PAIRS=1   # one lane per arm of a chain; ARMS=O runs the candidate arm alone
+ARMS=${ARMS:-LO}; LANES=${LANES:-2}; [ "$LANES" -gt 2 ] && { echo "LANES=$LANES exceeds the 2 mac-studio lane cap (2026-12-12)" >&2; exit 2; }; PAIRS=$((LANES / ${#ARMS})); [ "$PAIRS" -lt 1 ] && PAIRS=1   # one lane per arm of a chain; ARMS=O runs the candidate arm alone
 SUITE=${SUITE:-w81}; ROOT=runs/live${SUITE#w}   # w81 -> runs/live81, w81b -> runs/live81b
 mkdir -p "$ROOT"
 F1=$(harness/fingerprint_guard.sh now "$ROOT/model-fingerprint-at-start.log")
