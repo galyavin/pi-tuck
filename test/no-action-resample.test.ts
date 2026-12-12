@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
+import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { ACT_NOW, firstNoActionInStreak, noActionReply } from '../src/compaction';
 import { harness } from './budget-fixture';
 
@@ -104,7 +105,7 @@ test('the length form keeps the act-now path; an empty stop after an act-now is 
 
 test('the streak is read from the log: an operator prompt or a reply that acted starts a new one', () => {
  let id = 0;
- const msg = (message: object) => ({ type: 'message', id: `e${++id}`, parentId: null, timestamp: '', message }) as never;
+ const msg = (message: object) => ({ type: 'message', id: `e${++id}`, parentId: null, timestamp: '', message }) as unknown as SessionEntry;
  const user = (text: string) => msg({ role: 'user', content: text });
  const reply = (content: unknown[], stopReason = 'stop') => msg({ role: 'assistant', content, stopReason });
  const empty = () => reply([{ type: 'thinking', thinking: 'x' }]);
