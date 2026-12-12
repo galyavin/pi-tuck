@@ -30,7 +30,7 @@ import { ImageRecallInput, historyImage, historyAround } from "./history-image.j
 import { notify } from "./notify.js";
 import type { ServerCapacity } from "./server-capacity.js";
 import { applyHistoryTools, historyToolDeclarations, historyToolNames, stageHistoryTools } from "./history-tools.js";
-import { ACT_NOW, isOperatorInput } from "./recovery-turn.js";
+import { ACT_NOW, isActNowContent, isOperatorInput } from "./recovery-turn.js";
 
 const query = Type.String({ minLength: 1, maxLength: MAX_RECALL_QUERY_CHARACTERS });
 const entryId = Type.String({ minLength: 1, maxLength: MAX_RECALL_ENTRY_ID_CHARACTERS });
@@ -84,9 +84,7 @@ export function actNowPayload(payload: unknown, effort: string | undefined): { p
     const messages = body?.messages;
     if (!Array.isArray(messages)) return undefined;
     const last = messages.at(-1) as { role?: unknown; content?: unknown } | undefined;
-    const text = typeof last?.content === "string" ? last.content
-        : Array.isArray(last?.content) ? last.content.map(part => (part as { type?: unknown; text?: unknown })?.type === "text" ? String((part as { text: unknown }).text) : "").join("") : undefined;
-    if (last?.role !== "user" || text !== ACT_NOW) return undefined;
+    if (last?.role !== "user" || !isActNowContent(last.content)) return undefined;
     const out: Record<string, unknown> = { ...body };
     let cap: number | undefined;
     for (const field of ["max_tokens", "max_completion_tokens"]) {

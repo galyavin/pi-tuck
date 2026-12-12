@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import { ACT_NOW as FROM_COMPACTION, actNowsInARow, firstNoActionInStreak } from '../src/compaction';
-import { ACT_NOW, isOperatorInput } from '../src/recovery-turn';
+import { ACT_NOW as FROM_COMPACTION, actNowPayload, actNowsInARow, firstNoActionInStreak } from '../src/compaction';
+import { ACT_NOW, isActNowContent, isOperatorInput } from '../src/recovery-turn';
 
 const user = (content: unknown) => ({ role: 'user', content: content as never });
 
@@ -68,4 +68,17 @@ test('compaction.ts decides operator input through the predicate, not through it
  // The wire-shape comparison in actNowPayload (a payload, not a message) is the one allowed exception.
  const hits = source.split('\n').filter(l => /textOf\([^)]*\)\s*[!=]==\s*ACT_NOW/.test(l));
  expect(hits).toEqual([]);
+});
+
+// Port of stefan's l4d8.mjs: the wire path and the saved-message path decide act-now by the same exact matcher.
+test('wire: act-now plus an image or an empty text block is operator input and gets the ordinary cap, not the act-now cap', () => {
+ const cap = (content: unknown) => actNowPayload({ max_completion_tokens: 65536, messages: [{ role: 'user', content }] }, undefined)?.payload.max_completion_tokens;
+ for (const extra of [[{ type: 'image_url', image_url: { url: 'example' } }], [{ type: 'text', text: '' }]]) {
+  const content = [{ type: 'text', text: ACT_NOW }, ...extra];
+  expect(isOperatorInput({ role: 'user', content: content as never })).toBe(true);
+  expect(isActNowContent(content)).toBe(false);
+  expect(cap(content)).toBeUndefined();
+ }
+ expect(cap([{ type: 'text', text: ACT_NOW }])).toBe(20480);
+ expect(cap(ACT_NOW)).toBe(20480);
 });
