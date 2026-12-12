@@ -10,7 +10,7 @@ import { notify } from "./notify";
  * with HTTP 200, so a models.json window above it silently drops earlier messages. This is the one owner of that limit: planning, Pi's
  * reply clamp, the cap field, the footer and /tuck read one snapshot per run. With nothing verified every request is unchanged.
  * Evidence is a whitelist. Definitive: a 2xx root that says exactly "Ollama is running", then a parsed `/api/show` for the exact request
- * model that states a positive `serving_context_length` (verified), an explicit 0 (Ollama, limit unknown) or a remote model; or a 2xx
+ * model that states a positive `serving_context_length` (verified), a 0 or no such field (Ollama, limit unknown) or a remote model; or a 2xx
  * root with any other text (not Ollama). Everything else (errors, timeouts, other statuses, redirects, unreadable or unparsed bodies,
  * a body without the field) proves nothing. After a verified window that keeps it, shown stale; before one it is a warning.
  * Only openai-completions providers defined in models.json are asked. Nothing persists across sessions.
@@ -59,7 +59,11 @@ export async function ollamaShow(endpoint: Endpoint, fetchImpl: Fetch, signal?: 
     if (remote.some(v => typeof v !== "string" || !v.trim())) return proves("remote fields");
     if (remote.length) return { kind: "remote" };
     const limit = show.serving_context_length;
-    if (limit === 0) return { kind: "unknown" };
+    // Ollama sends the field only for a fixed context size (0.40.20+, with num_ctx or OLLAMA_CONTEXT_LENGTH set) and omits a 0, so a
+    // complete show without it (an older Ollama, or automatic sizing) states no fixed limit. Complete: the details object Ollama always
+    // sends; a bare object without it proves nothing.
+    const details = show.details;
+    if (limit === 0 || limit === undefined && !!details && typeof details === "object" && !Array.isArray(details)) return { kind: "unknown" };
     if (Number.isSafeInteger(limit) && (limit as number) > 0) return { kind: "verified", limit: limit as number };
     return proves("serving_context_length");
 }
@@ -287,9 +291,10 @@ export class ServerCapacity {
                 `Pi keeps planning for the last verified ${n(this.snapshot!.limit)} tokens until the check answers.`
             : next.condition === "unconfirmed" ? `pi-tuck: the context-limit check for ${model.id} did not complete. Pi is planning for ` +
                 `${n(model.contextWindow)} tokens from models.json. If the server's window is smaller, it may silently drop earlier messages.`
-            : next.condition === "unknown" ? `pi-tuck: Ollama did not confirm the context limit for ${model.id}. Pi is planning for ` +
-                `${n(model.contextWindow)} tokens. A smaller server window can silently drop earlier messages. If you manage the server, set a ` +
-                `fixed context size and match Pi's contextWindow to it: ${OLLAMA_CONTEXT_DOCS}`
+            : next.condition === "unknown" ? `pi-tuck: Ollama did not report a fixed context size for ${model.id}. It reports one only on ` +
+                `Ollama 0.40.20 or newer with a fixed size set (OLLAMA_CONTEXT_LENGTH or num_ctx). Pi is planning for ${n(model.contextWindow)} ` +
+                `tokens from models.json; if the server's window is smaller, it may silently drop earlier messages. Set a fixed context size, ` +
+                `or set contextWindow in models.json to match, then restart Pi: ${OLLAMA_CONTEXT_DOCS}`
             : undefined;
         if (!text) return;
         notify(ctx, text, "warning");
