@@ -464,11 +464,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         ownCap = rewritten?.cap;
         return rewritten?.payload;
     };
-    // On a verified Ollama window the reply cap Pi clamped to it goes out as max_tokens, the one field Ollama enforces; else unchanged.
-    pi.on("before_provider_request", async (event, ctx) => {
-        const payload = await providerPayload(event, ctx);
-        return capacity?.payload(payload ?? event.payload, ctx) ?? payload;
-    });
+    // A verified Ollama window's max_tokens translation happens at the provider boundary (server-capacity.ts), where the request's base is known.
+    pi.on("before_provider_request", providerPayload);
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
     pi.on("message_start", (event, ctx) => { if (event.message.role === "user" && textOf(event.message.content) !== ACT_NOW) rearmLengthRetry(ctx); });
     pi.on("message_end", (event, ctx) => {

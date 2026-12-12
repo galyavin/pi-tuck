@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { customEndpoint, type Endpoint } from "./config-check";
+import { customEndpoint, stripComments, type Endpoint } from "./config-check";
 import { notify } from "./notify";
 
 /**
@@ -52,28 +52,38 @@ export async function ollamaShow(endpoint: Endpoint, fetchImpl: Fetch, signal?: 
     const body = JSON.parse(await response.text()) as unknown;
     if (!body || typeof body !== "object" || Array.isArray(body)) return proves("/api/show body");
     const show = body as Record<string, unknown>;
-    if (show.remote_host || show.remote_model) return { kind: "remote" };
+    // A remote model is named by a non-empty string; an absent or empty field is no claim, and anything else is malformed.
+    const remote = [show.remote_host, show.remote_model].filter(v => v !== undefined && v !== null && v !== "");
+    if (remote.some(v => typeof v !== "string")) return proves("remote fields");
+    if (remote.length) return { kind: "remote" };
     const limit = show.serving_context_length;
     if (limit === 0) return { kind: "unknown" };
     if (Number.isSafeInteger(limit) && (limit as number) > 0) return { kind: "verified", limit: limit as number };
     return proves("serving_context_length");
 }
 
-/** Identify Ollama by its root's exact text, then read the limit. Throws unless definitive. */
-export async function ollamaEvidence(endpoint: Endpoint, fetchImpl: Fetch, signal?: AbortSignal): Promise<Evidence> {
+/** Identify Ollama by its root's exact text, then read the limit. Throws unless definitive. Once a limit is `verified` for the
+ * endpoint, the root can no longer end it: only a complete /api/show changes a verified state, so any other root answer proves nothing. */
+export async function ollamaEvidence(endpoint: Endpoint, fetchImpl: Fetch, signal?: AbortSignal, verified = false): Promise<Evidence> {
     const response = await fetchImpl(`${endpoint.root}/`, { headers: endpoint.headers, redirect: "manual", signal });
     if (!ok(response)) proves(`root ${response.status}`);
-    if (await response.text() !== "Ollama is running") return { kind: "notOllama" };
+    if (await response.text() !== "Ollama is running") return verified ? proves("root text after a verified limit") : { kind: "notOllama" };
     return ollamaShow(endpoint, fetchImpl, signal);
 }
 
 /** Everything a verification belongs to that needs no network: provider, model, API, declared window, base URL and the models.json
- * text. Undefined when the model is not an openai-completions provider defined in models.json; such a model is never asked. */
+ * text. Undefined (out of scope: never asked, never warned) unless the model is openai-completions and models.json lists its id under
+ * its provider with a baseUrl. A models.json that names the provider but cannot be read as JSON keeps the identity: the endpoint
+ * lookup then fails, and the user is warned. */
 function configIdentity(model: Model, agentDir: string): string | undefined {
     if (model.api !== "openai-completions") return undefined;
     let text: string;
     try { text = readFileSync(join(agentDir, "models.json"), "utf8"); } catch { return undefined; }
     if (!text.includes(JSON.stringify(model.provider))) return undefined;
+    let file: { providers?: Record<string, { baseUrl?: unknown; models?: { id?: unknown }[] }> } | undefined;
+    try { file = JSON.parse(stripComments(text)); } catch { file = undefined; }
+    const provider = file?.providers?.[model.provider];
+    if (file && (typeof provider?.baseUrl !== "string" || !Array.isArray(provider.models) || !provider.models.some(m => m?.id === model.id))) return undefined;
     return JSON.stringify([model.provider, model.id, model.api, model.contextWindow, model.baseUrl, createHash("sha256").update(text).digest("hex")]);
 }
 
@@ -87,8 +97,9 @@ export interface CapacityDeps {
 
 /** What is known about one full identity: its config and resolved endpoint. */
 interface Known { key: string; endpoint: Endpoint; last?: Evidence; failures: number; retryAt: number; confirmedRun: number; pending?: Promise<void> }
-/** One run's frozen view; consumers on another generation, model or base get nothing. */
-interface Snapshot { generation: number; ref: string; api: string; base: string | undefined; declared: number; server: number; limit: number; lowered: boolean; stale: boolean }
+/** One run's frozen view; consumers on another generation, model or base get nothing. `base` is Pi's raw model base, which planning
+ * reads; `wire` is the resolved endpoint base the verification came from, which the provider receives once Pi applies the auth's base. */
+interface Snapshot { generation: number; ref: string; api: string; base: string | undefined; wire: string; declared: number; server: number; limit: number; lowered: boolean; stale: boolean }
 /** What the user is told for the current model: nothing, a stale verified window, or a window that is not confirmed. */
 type Condition = "verified" | "stale" | "unconfirmed" | "unknown" | "none";
 
@@ -111,15 +122,16 @@ export class ServerCapacity {
     /** A model switch: results begun before it are discarded, and the window is verified again. */
     resetModel(ctx?: ExtensionContext): void { this.forget(); this.show(ctx, undefined); }
 
-    /** Before a run's planning: resolve the endpoint, check the limit, then freeze this run's snapshot. Waits at most `waitMs` for the
-     * endpoint and at most `waitMs` for a check, and only for a first check of an identity or the re-check of a verified limit. Never throws. */
+    /** Before a run's planning: resolve the endpoint, check the limit, then freeze this run's snapshot. Waits at most `waitMs` in all,
+     * endpoint lookup and check together, and waits for a check only when it is an identity's first or the re-check of a verified limit.
+     * Never throws. */
     async prepare(view: ExtensionContext): Promise<void> {
-        const ctx = raw(view), model = ctx.model, run = ++this.runs;
+        const ctx = raw(view), model = ctx.model, run = ++this.runs, deadline = Date.now() + (this.deps.waitMs ?? WAIT_MS);
         let config: string | undefined;
         try { config = model ? configIdentity(model, this.deps.agentDir) : undefined; } catch { config = undefined; }
         if (!model || !config) { this.forget(); this.show(ctx, undefined); return; }
         let generation = this.generation;
-        const endpoint = await this.bounded(customEndpoint(ctx, this.deps.agentDir).catch(() => undefined));
+        const endpoint = await this.bounded(customEndpoint(ctx, this.deps.agentDir).catch(() => undefined), deadline);
         if (generation !== this.generation) return;
         // No endpoint (a failed or slow registry, a changed file): no identity, so no verification is borrowed; the user is told.
         if (!endpoint || endpoint === TIMED_OUT) { this.forget(); this.show(ctx, { key: config, condition: "unconfirmed", model }); return; }
@@ -131,11 +143,11 @@ export class ServerCapacity {
         // Wait only for a check this run starts: a first check of the identity, or the re-check of a verified limit. A check still
         // running from an earlier run, or a retry after failures, is not waited for.
         const last = record.last, starts = !record.pending;
-        if (starts && (!last && record.failures === 0 || last?.kind === "verified")) await this.bounded(this.discover(record, generation));
+        if (starts && (!last && record.failures === 0 || last?.kind === "verified")) await this.bounded(this.discover(record, generation), deadline);
         else if (!last && run >= record.retryAt) void this.discover(record, generation);
         if (generation !== this.generation) return;
         const now = record.last;
-        this.snapshot = now?.kind === "verified" ? { generation, ref: `${model.provider}/${model.id}`, api: model.api, base: model.baseUrl,
+        this.snapshot = now?.kind === "verified" ? { generation, ref: `${model.provider}/${model.id}`, api: model.api, base: model.baseUrl, wire: record.endpoint.base,
             declared: model.contextWindow, server: now.limit, limit: Math.min(now.limit, model.contextWindow), lowered: now.limit < model.contextWindow,
             stale: record.confirmedRun !== run } : undefined;
         const condition: Condition = this.snapshot ? this.snapshot.stale ? "stale" : "verified"
@@ -156,14 +168,27 @@ export class ServerCapacity {
         return lowered as M;
     }
 
-    /** True when this run's verified window covers the model: its requests carry the clamp and the max_tokens cap. */
-    verified(model: Model | undefined): boolean { return this.applies(model) !== undefined; }
+    /** The provider boundary: `stream` as Pi's provider call. A request whose actual base is the verified endpoint gets the window
+     * clamp and its reply cap in max_tokens; any other request (another base, model or run) passes through unchanged. */
+    provider<F extends (model: never, context: never, options?: never) => unknown>(stream: F): F {
+        return ((model: Model, context: never, options?: { onPayload?: (payload: unknown, model: Model) => unknown }) => {
+            const s = this.wire(model);
+            if (!s) return stream(model as never, context, options as never);
+            const sent = s.lowered ? { ...model, contextWindow: s.limit } : model;
+            return stream(sent as never, context, { ...options, onPayload: async (payload: unknown, actual: Model) => {
+                const next = await options?.onPayload?.(payload, actual);
+                return this.payload(next ?? payload, actual) ?? next;
+            } } as never);
+        }) as unknown as F;
+    }
 
-    /** A stream that bypasses `continued` (llama.cpp's continuation) for a verified Ollama window: one request with the clamp and the
-     * translated cap. Other models stream through `continued` unchanged. */
-    stream<F extends (model: never, ...rest: never[]) => unknown>(continued: F, native: F): F {
-        return ((model: Model, ...rest: never[]) => this.verified(model) ? native(this.model(model) as never, ...rest)
-            : continued(model as never, ...rest)) as unknown as F;
+    /** A stream that bypasses `continued` (llama.cpp's continuation) for a request on the verified endpoint: one request through
+     * `native` behind `provider` (idempotent, so a native already behind it is unchanged), which carries the clamp and the translated
+     * cap. Other requests go through `continued`. */
+    stream<F extends (model: never, context: never, options?: never) => unknown>(continued: F, native: F): F {
+        const guarded = this.provider(native);
+        return ((model: Model, context: never, options?: never) => this.wire(model) ? guarded(model as never, context, options)
+            : continued(model as never, context, options)) as unknown as F;
     }
 
     /** The context with `model` read through `model()` at each access. */
@@ -193,11 +218,11 @@ export class ServerCapacity {
         } });
     }
 
-    /** A verified Ollama window, lowered or not, gets its reply cap in max_tokens, the one cap field Ollama enforces; Pi's
+    /** A request on the verified endpoint, lowered or not, gets its reply cap in max_tokens, the one cap field Ollama enforces; Pi's
      * max_completion_tokens alone would reach Ollama as no cap at all. Every other payload is unchanged. */
-    payload(payload: unknown, ctx: ExtensionContext): Record<string, unknown> | undefined {
+    payload(payload: unknown, model: Model | undefined): Record<string, unknown> | undefined {
         const body = payload as Record<string, unknown> | null;
-        if (!this.verified(raw(ctx).model) || !body || typeof body !== "object" || typeof body.max_completion_tokens !== "number") return undefined;
+        if (!this.wire(model) || !body || typeof body !== "object" || typeof body.max_completion_tokens !== "number") return undefined;
         const { max_completion_tokens: cap, ...rest } = body;
         return { ...rest, max_tokens: typeof body.max_tokens === "number" ? Math.min(body.max_tokens, cap as number) : cap };
     }
@@ -221,6 +246,14 @@ export class ServerCapacity {
         const s = this.snapshot;
         if (!model || !s || s.generation !== this.generation || s.ref !== `${model.provider}/${model.id}` || s.api !== model.api || s.base !== model.baseUrl) return undefined;
         return model.contextWindow === s.declared || this.projections.has(model) && model.contextWindow === s.limit ? s : undefined;
+    }
+
+    /** This run's snapshot when a provider request is for it: the same model and run, sent to the verified endpoint's base. */
+    private wire(model: Model | undefined): Snapshot | undefined {
+        const s = this.snapshot;
+        if (!model || !s || s.generation !== this.generation || s.ref !== `${model.provider}/${model.id}` || s.api !== model.api
+            || (model.baseUrl ?? "").replace(/\/+$/, "") !== s.wire) return undefined;
+        return model.contextWindow === s.declared || model.contextWindow === s.limit ? s : undefined;
     }
 
     private forget(): void {
@@ -253,7 +286,7 @@ export class ServerCapacity {
     /** One check for the record, shared while it runs. Its result counts only for the record's generation and later runs. */
     private discover(record: Known, generation: number): Promise<void> {
         if (record.pending) return record.pending;
-        const job = ollamaEvidence(record.endpoint, this.deps.fetch ?? fetch, AbortSignal.timeout(READ_TIMEOUT_MS)).then(
+        const job = ollamaEvidence(record.endpoint, this.deps.fetch ?? fetch, AbortSignal.timeout(READ_TIMEOUT_MS), record.last?.kind === "verified").then(
             found => {
                 if (generation !== this.generation) return;
                 record.last = found; record.failures = 0;
@@ -268,9 +301,10 @@ export class ServerCapacity {
         return job;
     }
 
-    private bounded<T>(job: Promise<T>): Promise<T | typeof TIMED_OUT> {
+    /** The job, or TIMED_OUT at `deadline`: one deadline spans every stage of a preparation. */
+    private bounded<T>(job: Promise<T>, deadline: number): Promise<T | typeof TIMED_OUT> {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const wait = new Promise<typeof TIMED_OUT>(resolve => { timer = setTimeout(() => resolve(TIMED_OUT), this.deps.waitMs ?? WAIT_MS); timer.unref?.(); });
+        const wait = new Promise<typeof TIMED_OUT>(resolve => { timer = setTimeout(() => resolve(TIMED_OUT), Math.max(0, deadline - Date.now())); timer.unref?.(); });
         return Promise.race([job, wait]).finally(() => clearTimeout(timer));
     }
 }

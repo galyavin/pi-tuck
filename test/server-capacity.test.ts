@@ -15,7 +15,7 @@ const agentDir = (providers: Record<string, unknown> = { ollama: { baseUrl: 'htt
     writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers }));
     return dir;
 };
-const model = (over: Record<string, unknown> = {}) => ({ provider: 'ollama', id: 'qwen', api: 'openai-completions', contextWindow: 131_072, maxTokens: 16_384, ...over }) as unknown as Model<Api>;
+const model = (over: Record<string, unknown> = {}) => ({ provider: 'ollama', id: 'qwen', api: 'openai-completions', baseUrl: 'http://ollama.test:11434/v1', contextWindow: 131_072, maxTokens: 16_384, ...over }) as unknown as Model<Api>;
 const context = (m: Model<Api> = model()) => {
     const notices: string[] = [], statuses = new Map<string, string | undefined>();
     return { notices, statuses, ctx: { model: m, hasUI: true, ui: { notify: (text: string) => notices.push(text), setStatus: (key: string, text: string | undefined) => statuses.set(key, text) },
@@ -85,9 +85,9 @@ test('verified: planning and the clamp see the lower window; one /api/show per r
     expect(view.model.contextWindow).toBe(8192);
     view.ui.notify('x');
     expect(notices).toEqual(['x']);
-    expect(capacity.payload({ model: 'qwen', max_completion_tokens: 4000, messages: [] }, view as never)).toEqual({ model: 'qwen', max_tokens: 4000, messages: [] });
-    expect(capacity.payload({ model: 'qwen', max_tokens: 3000, max_completion_tokens: 4000 }, ctx)).toEqual({ model: 'qwen', max_tokens: 3000 });
-    expect(capacity.payload({ model: 'qwen', max_tokens: 3000 }, ctx)).toBeUndefined(); // already the enforced field
+    expect(capacity.payload({ model: 'qwen', max_completion_tokens: 4000, messages: [] }, view.model as never)).toEqual({ model: 'qwen', max_tokens: 4000, messages: [] });
+    expect(capacity.payload({ model: 'qwen', max_tokens: 3000, max_completion_tokens: 4000 }, ctx.model)).toEqual({ model: 'qwen', max_tokens: 3000 });
+    expect(capacity.payload({ model: 'qwen', max_tokens: 3000 }, ctx.model)).toBeUndefined(); // already the enforced field
     expect(capacity.describe(view.model as never)).toContain('8,192');
 });
 
@@ -99,7 +99,7 @@ test('a verified window at or above the declared one: planning unchanged, the ca
     const m = ctx.model;
     expect(capacity.model(m)).toBe(m);
     expect((capacity.context(ctx) as { model: object }).model).toBe(m);
-    expect(capacity.payload({ max_completion_tokens: 4000 }, ctx)).toEqual({ max_tokens: 4000 });
+    expect(capacity.payload({ max_completion_tokens: 4000 }, ctx.model)).toEqual({ max_tokens: 4000 });
     expect(capacity.describe(m as never)).toBe("Server window: 262,144 tokens, verified from Ollama; models.json's 131,072 fits.");
 });
 
@@ -174,7 +174,7 @@ test('a re-check that does not answer keeps the last verified window, shown stal
     expect([window(), statuses.get(WINDOW_STATUS)]).toEqual([8192, 'window check stale']);
     expect(capacity.describe(ctx.model)).toContain('verification is stale');
     expect(notices.filter(n => n.includes('did not answer'))).toHaveLength(1);
-    expect(capacity.payload({ max_completion_tokens: 100 }, ctx)).toEqual({ max_tokens: 100 });
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toEqual({ max_tokens: 100 });
     answer = { json: { serving_context_length: 4096 } };
     await new Promise(resolve => setTimeout(resolve, 0));
     await capacity.prepare(ctx); // the hung read still holds the slot: stale again, never silently rebound
@@ -200,7 +200,7 @@ test('8192, then a timeout, then 4096, then unknown; a failed read is stale, nev
     expect(await at()).toEqual([4096, 'window check stale']);
     answer = { json: { serving_context_length: 0 } }; // automatic sizing: the unknown path, with its warning
     expect(await at()).toEqual([131_072, 'window unconfirmed']);
-    expect(capacity.payload({ max_completion_tokens: 100 }, ctx)).toBeUndefined();
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
     expect(notices.at(-1)).toContain('did not confirm the context limit');
 });
 
@@ -212,6 +212,7 @@ test('an endpoint or config change forgets the verification; credentials never f
     await capacity.prepare(ctx);
     expect(capacity.model(ctx.model).contextWindow).toBe(8192);
     writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { ollama: { baseUrl: 'http://other.test:11434/v1', api: 'openai-completions', models: [{ id: 'qwen' }] } } }));
+    (ctx.model as { baseUrl: string }).baseUrl = 'http://other.test:11434/v1'; // Pi reloads the model from the edited file
     const before = calls.length;
     await capacity.prepare(ctx);
     expect(calls.slice(before)).toEqual(['GET http://other.test:11434/', 'POST http://other.test:11434/api/show']); // asked again, the new endpoint
@@ -232,7 +233,7 @@ test('a failed preparation keeps nothing: a broken registry forgets the verified
     (ctx as unknown as { modelRegistry: unknown }).modelRegistry = { getApiKeyAndHeaders: async () => { throw new Error('broken'); } };
     await capacity.prepare(ctx);
     expect(capacity.model(ctx.model)).toBe(ctx.model);
-    expect(capacity.payload({ max_completion_tokens: 100 }, ctx)).toBeUndefined();
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
 });
 
 test('the registry lookup is inside the bound', async () => {
@@ -270,8 +271,8 @@ test.each([
     const sent: Record<string, unknown>[] = [];
     const wire = (async (_url: string, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }); }) as unknown as typeof fetch;
     for (const text of ['hi', 'x'.repeat(4000)]) { // a short prompt and a settled longer one
-        const events = streamSimple(capacity.model(declared) as never, { messages: [{ role: 'user', content: text, timestamp: 0 }] } as never,
-            { apiKey: 'K', fetch: wire, onPayload: (payload: unknown) => capacity.payload(payload, ctx) } as never);
+        const events = capacity.provider(streamSimple)(declared as never, { messages: [{ role: 'user', content: text, timestamp: 0 }] } as never,
+            { apiKey: 'K', fetch: wire } as never) as AsyncIterable<unknown>;
         for await (const _ of events) { /* drain */ }
     }
     for (const body of sent) {
@@ -290,7 +291,7 @@ test('consecutive runs through the wrapped registration keep the verified window
     const host = { on: (event: string, handler: Handler) => { handlers.set(event, handler); } };
     const seen: { plan: number; stream: number; rewritten: boolean }[] = [];
     const record = (ctx: { model: Model<Api> }) => seen.push({ plan: ctx.model.contextWindow, stream: capacity.model(declared).contextWindow,
-        rewritten: capacity.payload({ max_completion_tokens: 100 }, ctx as never) !== undefined });
+        rewritten: capacity.payload({ max_completion_tokens: 100 }, ctx.model) !== undefined });
     const api = capacity.api(host);
     api.on('input', async (_event: unknown, ctx: never) => { await capacity.prepare(ctx); record(ctx); });
     api.on('before_agent_start', async (_event: unknown, ctx: never) => { await capacity.prepare(ctx); record(ctx); });

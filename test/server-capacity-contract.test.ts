@@ -10,7 +10,7 @@ import { coldCutStream } from '../src/cold-cut';
 // The P3.3 contract (stefan 16:21Z, adopted by the CEO 2026-12-12): one snapshot per run; a verified window is kept, visibly stale, until
 // newer definitive evidence; everything unverified is warned once per stretch; requests are byte-identical without a verified window.
 
-const A = 'http://a.test:11434/v1', B = 'http://b.test:11434/v1';
+const A = 'http://a.test:11434/v1', B = 'http://b.test:11434/v1', C = 'http://c.test:11434/v1';
 const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 type Field = 'max_completion_tokens' | 'max_tokens';
 const candidate = (field: Field, declared = 131_072, over: Record<string, unknown> = {}) => ({ provider: 'ollama', id: 'qwen', name: 'qwen', api: 'openai-completions',
@@ -43,6 +43,19 @@ const sendWith = async (model: Model<Api>, prompt: string, onPayload?: (payload:
     expect(sent).toHaveLength(1);
     return sent[0]!;
 };
+/** The production provider boundary: Pi's provider behind the cold-cut wrapper behind the owner. Returns the bodies and URLs sent. */
+const boundary = async (capacity: ServerCapacity) => {
+    const { streamSimple } = await import('@earendil-works/pi-ai/api/openai-completions');
+    return capacity.provider(coldCutStream(streamSimple as never, () => undefined));
+};
+const sendThrough = async (capacity: ServerCapacity, model: Model<Api>, prompt: string) => {
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    const wire = (async (url: string, init?: RequestInit) => { sent.push({ url, body: JSON.parse(String(init?.body)) }); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }); }) as unknown as typeof fetch;
+    for await (const _ of (await boundary(capacity))(model as never, { messages: [{ role: 'user', content: prompt, timestamp: 0 }] } as never,
+        { apiKey: 'K', fetch: wire, maxRetries: 0 } as never)) { /* drain */ }
+    expect(sent).toHaveLength(1);
+    return sent[0]!;
+};
 /** The reference request: Pi's own request for the model with window `limit`, its cap moved to max_tokens; or the unchanged request. */
 const reference = async (model: Model<Api>, prompt: string, limit?: number) => {
     if (limit === undefined) return sendWith(model, prompt);
@@ -65,19 +78,13 @@ test.each(['max_completion_tokens', 'max_tokens'] as const)('stefan 16:21Z: a bo
     const capacity = new ServerCapacity({ agentDir: dir, fetch: fetchImpl, waitMs: 50 });
     const model = candidate(field);
     const { ctx, statuses } = session(() => model, () => A);
-    const { streamSimple } = await import('@earendil-works/pi-ai/api/openai-completions');
-    // The production path: Pi's provider behind the cold-cut wrapper, the model read through the owner, the cap through its hook.
-    const cold = coldCutStream(streamSimple as never, () => undefined);
-    const sent: Record<string, unknown>[] = [];
-    const wire = (async (_url: string, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body))); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }); }) as unknown as typeof fetch;
+    // The production path: Pi's provider behind the cold-cut wrapper behind the owner's provider boundary.
     const windows = [8192, 8192, 8192, 6144, 6144];
     for (const [run, window] of windows.entries()) {
         await capacity.prepare(ctx);
-        for await (const _ of cold(capacity.model(model) as never, { messages: [{ role: 'user', content: 'x'.repeat(1000), timestamp: 0 }] } as never,
-            { apiKey: 'K', fetch: wire, maxRetries: 0, onPayload: (p: unknown) => capacity.payload(p, ctx) } as never)) { /* drain */ }
-        expect(sent).toHaveLength(run + 1);
-        expect(sent[run]).toEqual(await reference(model, 'x'.repeat(1000), window));
-        expect(sent[run]!.max_completion_tokens).toBeUndefined();
+        const { body } = await sendThrough(capacity, model, 'x'.repeat(1000));
+        expect(body).toEqual(await reference(model, 'x'.repeat(1000), window));
+        expect(body.max_completion_tokens).toBeUndefined();
         expect(statuses.get(WINDOW_STATUS)).toBe(run === 2 ? 'window check stale' : undefined);
     }
 });
@@ -97,14 +104,16 @@ test('the endpoint resolves every run: A then B is probed in the same run; a cac
     expect(await window()).toBe(8192);
     base = B; expect(await window()).toBe(4096);
     base = A; expect(await window()).toBe(8192);
-    servers['http://a.test:11434/'] = () => json('<!doctype html>'); // A is not Ollama now
+    servers['http://a.test:11434/'] = () => json('<!doctype html>'); // A's root changes: a verified window is kept, visibly stale
+    expect(await window()).toBe(8192);
+    capacity.resetSession(ctx); // a fresh A whose root is not Ollama is out, and cached as such
+    expect(await window()).toBe(131_072);
     expect(await window()).toBe(131_072);
     base = B; expect(await window()).toBe(4096);
     // The snapshot is for the raw base it was made on: the same provider/id/api/window on another base gets neither projection nor cap.
-    const elsewhere = { ...model, baseUrl: 'http://c.test:11434/v1' } as Model<Api>;
+    const elsewhere = { ...model, baseUrl: C } as Model<Api>;
     expect(capacity.model(elsewhere)).toBe(elsewhere);
-    const other = session(() => elsewhere, () => B).ctx;
-    expect(capacity.payload({ max_completion_tokens: 100 }, other)).toBeUndefined();
+    expect(capacity.payload({ max_completion_tokens: 100 }, elsewhere)).toBeUndefined();
     // A registry that fails borrows nothing and warns, without claiming the server is Ollama.
     const failing = session(() => model, () => 'fail');
     await capacity.prepare(failing.ctx);
@@ -134,10 +143,11 @@ test('a verified Ollama window bypasses the llama.cpp continuation, even at equa
             return new Response(chunks.map(c => `data: ${JSON.stringify({ id: 'f', object: 'chat.completion.chunk', created: 0, model: 'qwen', ...c })}\n\n`).join('') + 'data: [DONE]\n\n',
                 { headers: { 'content-type': 'text/event-stream' } });
         }) as unknown as typeof fetch;
-        const native = ((m: Model<Api>, c: unknown, o: unknown) => openai.streamSimple(capacity.model(m) as never, c as never, o as never)) as typeof openai.streamSimple;
+        // Pi's bare provider as native: the bypass must carry the clamp and the cap even without the cold-cut registration.
+        const native = openai.streamSimple;
         const stream = capacity.stream(llamaContinuationStream({ model: 'ollama/qwen', extraTokens: 32, deadlineMs: 5000 }, native), native)(model as never,
             { messages: [{ role: 'user', content: 'Compute 6 × 7', timestamp: 0 }] } as never,
-            { apiKey: 'K', fetch: wire, maxRetries: 0, onPayload: (p: unknown) => capacity.payload(p, ctx) } as never);
+            { apiKey: 'K', fetch: wire, maxRetries: 0 } as never);
         for await (const _ of stream) { /* drain */ }
         const result = await stream.result();
         if (root === 'Ollama is running') {
@@ -150,6 +160,125 @@ test('a verified Ollama window bypasses the llama.cpp continuation, even at equa
             expect(payloads[1]).toMatchObject({ continue_final_message: 'reasoning_content', max_completion_tokens: 32 });
         }
     }
+});
+
+test.each(['max_completion_tokens', 'max_tokens'] as const)("stefan 16:36Z: through Pi's ModelRuntime, the cap follows the request's actual base, not the raw one (%s)", async field => {
+    const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
+    const { InMemoryCredentialStore } = await import('@earendil-works/pi-ai');
+    const { getApiProvider, registerApiProvider, unregisterApiProviders, registerBuiltInApiProviders } = await import('@earendil-works/pi-ai/compat');
+    const dir = agentDir();
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { ollama: { baseUrl: A, api: 'openai-completions', apiKey: 'K',
+        models: [{ id: 'qwen', contextWindow: 131_072, maxTokens: 16_384, compat: { maxTokensField: field } }] } } }));
+    const servers: Record<string, () => Response> = {
+        'http://a.test:11434/': () => json('Ollama is running'), 'http://a.test:11434/api/show': () => json({ serving_context_length: 4096 }),
+        'http://b.test:11434/': () => json('Ollama is running'), 'http://b.test:11434/api/show': () => json({ serving_context_length: 8192 }),
+    };
+    const capacity = new ServerCapacity({ agentDir: dir, fetch: (async (url: string) => servers[url]!()) as unknown as typeof fetch, waitMs: 50 });
+    const runtime = await (ModelRuntime as unknown as { create: (o: object) => Promise<{ getModel: (p: string, i: string) => Model<Api> | undefined;
+        getAuth: unknown; streamSimple: (m: Model<Api>, c: unknown, o: unknown) => AsyncIterable<unknown> }> })
+        .create({ credentials: new InMemoryCredentialStore(), modelsPath: join(dir, 'models.json'), allowModelNetwork: false });
+    const model = runtime.getModel('ollama', 'qwen')!;
+    expect(model.baseUrl).toBe(A);
+    const base = getApiProvider('openai-completions')!;
+    registerApiProvider({ api: 'openai-completions', stream: base.stream, streamSimple: capacity.provider(coldCutStream(base.streamSimple as never, () => undefined)) } as never, 'pi-tuck-test');
+    try {
+        // resolved: the base the registry gave at planning; sent: the base Pi's runtime puts on the request (auth.baseUrl).
+        for (const [resolved, sentBase, limit] of [[B, B, 8192], [B, `${B}/`, 8192], [B, C, undefined], [A, A, 4096], [A, C, undefined]] as const) {
+            const { ctx } = session(() => model, () => resolved);
+            capacity.resetSession(ctx);
+            await capacity.prepare(ctx);
+            expect(capacity.model(model).contextWindow).toBe(resolved === B ? 8192 : 4096); // planning reads the raw model
+            (runtime as { getAuth: unknown }).getAuth = async () => ({ auth: { apiKey: 'K', baseUrl: sentBase }, source: 'test' });
+            const sent: { url: string; body: Record<string, unknown> }[] = [];
+            const wire = (async (url: string, init?: RequestInit) => { sent.push({ url, body: JSON.parse(String(init?.body)) }); return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }); }) as unknown as typeof fetch;
+            for await (const _ of runtime.streamSimple(model, { messages: [{ role: 'user', content: 'x'.repeat(1000), timestamp: 0 }] }, { fetch: wire, maxRetries: 0 })) { /* drain */ }
+            const where = `${resolved} -> ${sentBase}`;
+            expect(sent, where).toHaveLength(1);
+            expect(sent[0]!.url.startsWith(sentBase.replace(/\/+$/, '')), where).toBe(true);
+            expect(sent[0]!.body, where).toEqual(await reference(model, 'x'.repeat(1000), limit));
+        }
+    } finally { unregisterApiProviders('pi-tuck-test'); registerBuiltInApiProviders(); }
+});
+
+test.each([
+    ['root 204 empty', () => new Response(null, { status: 204 }), 'root'],
+    ['root 206 partial', () => new Response('Ollama is run', { status: 206 }), 'root'],
+    ['root 200 {}', () => json({}), 'root'],
+    ['show remote_host: []', () => json({ serving_context_length: 8192, remote_host: [] }), 'show'],
+] as const)('stefan 16:37Z: after a verified 8192, %s never evicts it: a visible stale keep on that run, verified again on the next healthy one', async (_name, odd, where) => {
+    const dir = agentDir(); writeModels(dir);
+    let bad = false;
+    const fetchImpl = (async (url: string) => {
+        const show = url.endsWith('/api/show');
+        if (bad && (where === 'show') === show) return odd();
+        return show ? json({ serving_context_length: 8192 }) : json('Ollama is running');
+    }) as unknown as typeof fetch;
+    const capacity = new ServerCapacity({ agentDir: dir, fetch: fetchImpl, waitMs: 50 });
+    const model = candidate('max_completion_tokens');
+    const { ctx, statuses, notices } = session(() => model, () => A);
+    for (const [run, odd_, status] of [[0, false, undefined], [1, true, 'window check stale'], [2, false, undefined]] as const) {
+        bad = odd_;
+        await capacity.prepare(ctx);
+        expect(capacity.model(model).contextWindow, `run ${run}`).toBe(8192);
+        expect((await sendThrough(capacity, model, 'hi')).body, `run ${run}`).toEqual(await reference(model, 'hi', 8192));
+        expect(statuses.get(WINDOW_STATUS), `run ${run}`).toBe(status);
+    }
+    expect(notices).toEqual([expect.stringContaining('did not answer')]);
+});
+
+test('a fresh endpoint whose root is not Ollama stays out (no warning); a valid remote string after a verified window ends protection', async () => {
+    const dir = agentDir(); writeModels(dir);
+    let show: () => Response = () => json({ serving_context_length: 8192 });
+    let root: () => Response = () => new Response(null, { status: 204 });
+    const capacity = new ServerCapacity({ agentDir: dir, fetch: (async (url: string) => url.endsWith('/api/show') ? show() : root()) as unknown as typeof fetch, waitMs: 50 });
+    const model = candidate('max_completion_tokens');
+    const { ctx, statuses, notices } = session(() => model, () => A);
+    await capacity.prepare(ctx);
+    expect(capacity.model(model)).toBe(model);
+    expect(statuses.get(WINDOW_STATUS)).toBeUndefined();
+    capacity.resetSession(ctx);
+    root = () => json('Ollama is running');
+    await capacity.prepare(ctx);
+    expect(capacity.model(model).contextWindow).toBe(8192);
+    show = () => json({ serving_context_length: 8192, remote_host: 'https://ollama.com' });
+    await capacity.prepare(ctx);
+    expect(capacity.model(model)).toBe(model);
+    expect((await sendThrough(capacity, model, 'hi')).body).toEqual(await reference(model, 'hi'));
+    expect(notices).toEqual([]);
+});
+
+test('scope: an id models.json does not list under its provider is never asked or warned; a failing registry is warned neutrally', async () => {
+    const dir = agentDir();
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { ollama: { baseUrl: A, api: 'openai-completions', models: [{ id: 'other' }] } } }));
+    let calls = 0;
+    const capacity = new ServerCapacity({ agentDir: dir, fetch: (async () => { calls++; return json('Ollama is running'); }) as unknown as typeof fetch, waitMs: 50 });
+    const model = candidate('max_completion_tokens');
+    let lookups = 0;
+    const unlisted = session(() => model, () => { lookups++; return A; });
+    await capacity.prepare(unlisted.ctx);
+    expect([calls, lookups, unlisted.notices, unlisted.statuses.get(WINDOW_STATUS)]).toEqual([0, 0, [], undefined]);
+    writeModels(dir);
+    const failing = session(() => model, () => 'fail');
+    await capacity.prepare(failing.ctx);
+    expect(calls).toBe(0);
+    expect(failing.notices).toEqual([expect.stringContaining('did not complete')]);
+    expect(failing.statuses.get(WINDOW_STATUS)).toBe('window unconfirmed');
+});
+
+test('one deadline spans the registry lookup and the check: slow stages cannot add up past waitMs', async () => {
+    const dir = agentDir(); writeModels(dir);
+    const slow = <T,>(value: T) => new Promise<T>(resolve => setTimeout(() => resolve(value), 35));
+    const capacity = new ServerCapacity({ agentDir: dir, waitMs: 50,
+        fetch: (async (url: string) => slow(url.endsWith('/api/show') ? json({ serving_context_length: 8192 }) : json('Ollama is running'))) as unknown as typeof fetch });
+    const model = candidate('max_completion_tokens');
+    const ctx = session(() => model, () => A).ctx;
+    (ctx as unknown as { modelRegistry: unknown }).modelRegistry = { getApiKeyAndHeaders: () => slow({ ok: true, apiKey: 'K', baseUrl: A }) };
+    const start = performance.now();
+    await capacity.prepare(ctx);
+    const took = performance.now() - start;
+    expect(took).toBeGreaterThanOrEqual(45);
+    expect(took).toBeLessThan(75); // two stages of 35 ms each would take 70 ms or more; separate 50 ms bounds would allow 100
+    expect(capacity.model(model)).toBe(model); // the check did not finish in time: nothing is borrowed this run
 });
 
 // ---- The state machine, against an independent reference ----
@@ -183,17 +312,22 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
             : x < 0.85 ? { kind: 'transient' } : 'hold';
     };
     const transientShow = () => pick([() => { throw new TypeError('fetch failed'); }, () => json('', 503), () => json({ error: 'x' }, 404), () => json('', 408),
-        () => json('', 429), () => json({}), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301)]);
+        () => json('', 429), () => json({}), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301),
+        () => json({ serving_context_length: 8192, remote_host: [] }), () => json({ serving_context_length: 8192, remote_model: 7 })]);
     const respond = (outcome: Outcome): Response => outcome.kind === 'verified' ? json({ serving_context_length: outcome.limit })
         : outcome.kind === 'unknown' ? json({ serving_context_length: 0 }) : outcome.kind === 'remote' ? json({ serving_context_length: 8192, remote_model: 'x' })
         : transientShow()();
     const fetchImpl = (async (url: string) => {
-        const epoch = ref.epoch;
+        // The root ends nothing once a limit is verified: then any other answer is transient (a stale keep). Read when the check starts.
+        const epoch = ref.epoch, keep = ref.last?.kind === 'verified';
         await tick();
         if (!url.endsWith('/api/show')) {
             const x = r();
             if (x < 0.88) return json('Ollama is running');
-            if (x < 0.93) { deliver(epoch, { kind: 'notOllama' }); return json('<!doctype html>'); }
+            if (x < 0.93) {
+                deliver(epoch, keep ? { kind: 'transient' } : { kind: 'notOllama' });
+                return pick([() => json('<!doctype html>'), () => new Response(null, { status: 204 }), () => new Response('Ollama is run', { status: 206 }), () => json({})])();
+            }
             deliver(epoch, { kind: 'transient' });
             return pick([() => { throw new TypeError('fetch failed'); }, () => json('', 503), () => json('', 404), () => json('', 302)])();
         }
@@ -235,14 +369,17 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
         ref.inPrepare = false;
 
         const prompt = r() < 0.5 ? 'hi' : 'x'.repeat(4000);
-        const body = await sendWith(capacity.model(current), prompt, p => capacity.payload(p, ctx));
+        // Pi's runtime puts the auth's base on the request; it resolves again at send time, so it may differ from planning's.
+        const sentBase = pick(unresolved ? [A, B, C] : [registry, registry, registry, `${registry}/`, A, B, C]);
+        const { body } = await sendThrough(capacity, { ...current, baseUrl: sentBase } as Model<Api>, prompt);
         sent++;
         const last = other || unresolved ? undefined : ref.last;
+        const onWire = last?.kind === 'verified' && sentBase.replace(/\/+$/, '') === registry;
         const condition = other ? 'none' : last?.kind === 'verified' ? ref.confirmed ? 'verified' : 'stale'
             : !last ? 'unconfirmed' : last.kind === 'unknown' ? 'unknown' : 'none';
-        const where = `seed ${seed} step ${step}: ${identity} ${condition} ${JSON.stringify(last)}`;
-        expect(body, where).toEqual(await reference(current, prompt, last?.kind === 'verified' ? last.limit : undefined));
-        if (last?.kind === 'verified') expect(body.max_completion_tokens, where).toBeUndefined();
+        const where = `seed ${seed} step ${step}: ${identity} ${condition} ${JSON.stringify(last)} sent ${sentBase}`;
+        expect(body, where).toEqual(await reference(current, prompt, onWire && last?.kind === 'verified' ? last.limit : undefined));
+        if (onWire) expect(body.max_completion_tokens, where).toBeUndefined();
         expect(statuses.get(WINDOW_STATUS), where).toBe(condition === 'stale' ? 'window check stale' : condition === 'unconfirmed' || condition === 'unknown' ? 'window unconfirmed' : undefined);
         const stretch = ['stale', 'unconfirmed', 'unknown'].includes(condition) ? `${identity}|${condition}` : undefined;
         expect(notices.length - before, where).toBe(stretch && stretch !== ref.stretch ? 1 : 0);
