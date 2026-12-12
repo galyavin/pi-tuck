@@ -30,6 +30,7 @@ import { ImageRecallInput, historyImage, historyAround } from "./history-image.j
 import { notify } from "./notify.js";
 import type { ServerCapacity } from "./server-capacity.js";
 import { applyHistoryTools, historyToolDeclarations, historyToolNames, stageHistoryTools } from "./history-tools.js";
+import { ACT_NOW, isOperatorInput } from "./recovery-turn.js";
 
 const query = Type.String({ minLength: 1, maxLength: MAX_RECALL_QUERY_CHARACTERS });
 const entryId = Type.String({ minLength: 1, maxLength: MAX_RECALL_ENTRY_ID_CHARACTERS });
@@ -72,8 +73,7 @@ export const capStopNotice = (model: string, maxTokens: number, file: string) =>
     `pi-tuck: ${model} used its whole reply cap (maxTokens ${maxTokens.toLocaleString("en-US")}) while still thinking, before any answer or tool call. ` +
     `The cap is maxTokens for this model in ${file}. A lower thinking level, or a task that writes to files as it goes, usually helps more than a bigger cap. ` +
     "The unfinished response is saved in the session.";
-/** The follow-up turn sent after a reply that spent its whole output on thinking, with no text or tool call. */
-export const ACT_NOW = "Your last reply used the whole output budget on thinking. Act now: make the next tool call or give the answer, with brief reasoning.";
+export { ACT_NOW } from "./recovery-turn.js";
 /** The act-now request's reply cap: above the largest real reply seen on mac-studio (18.6k tokens in 476 replies), well under the 32k-65k caps
  * a thinking runaway fills. */
 export const ACT_NOW_MAX_TOKENS = 20_480;
@@ -142,7 +142,7 @@ export function actNowsInARow(branch: readonly SessionEntry[]): number {
         if (entry.type !== "message") continue;
         const message = entry.message;
         if (message.role === "assistant" && (message.stopReason === "stop" || message.stopReason === "toolUse")) break;
-        if (message.role === "user" && textOf(message.content) === ACT_NOW) count++;
+        if (message.role === "user" && !isOperatorInput(message)) count++;
     }
     return count;
 }
@@ -162,7 +162,7 @@ export function firstNoActionInStreak(branch: readonly SessionEntry[], replyId: 
         const entry = branch[i]!;
         if (entry.type !== "message") continue;
         const message = entry.message;
-        if (message.role === "user") { if (textOf(message.content) !== ACT_NOW) return true; continue; }
+        if (message.role === "user") { if (isOperatorInput(message)) return true; continue; }
         if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") continue;
         return message.content.some(block => block.type === "toolCall" || block.type === "text" && block.text.trim() !== "");
     }
@@ -473,7 +473,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // A verified Ollama window's max_tokens translation happens at the provider boundary (server-capacity.ts), where the request's base is known.
     pi.on("before_provider_request", providerPayload);
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
-    pi.on("message_start", (event, ctx) => { if (event.message.role === "user" && textOf(event.message.content) !== ACT_NOW) rearmLengthRetry(ctx); });
+    pi.on("message_start", (event, ctx) => { if (isOperatorInput(event.message)) rearmLengthRetry(ctx); });
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
         if (event.message.stopReason !== "error" && event.message.stopReason !== "length") rearmLengthRetry(ctx);
@@ -1186,7 +1186,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // request keeps the raised reply room) and queue one act-now turn, if that request fits as it stands. Otherwise the notice stands.
     const actNow = (event: TurnEndEvent, ctx: ExtensionContext, result: { entries: readonly SessionBoundaryDraft[] } | undefined) => {
         // Queued operator input already becomes the next turn; an act-now behind it would arrive after an answer and misstate the stall.
-        if (event.context.pendingMessages.length > 0 || actNowsInARow(ctx.sessionManager.getBranch()) >= ACT_NOW_LIMIT || !ctx.model) return undefined;
+        if (event.context.pendingMessages.length > 0 /* anything queued, deliberately not the predicate */ || actNowsInARow(ctx.sessionManager.getBranch()) >= ACT_NOW_LIMIT || !ctx.model) return undefined;
         const edit: SessionBoundaryDraft = { type: "context_edit", targetId: event.messageEntryId, replacement: null };
         // The cap path returns before taking a pending cut: preview it in place, and take it only if the turn is queued.
         const untaken = !result || result.entries === event.entries;
@@ -1315,7 +1315,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             // A reply with nothing to act on would end the run. Leave it out of the context and send the same request once more: no added words,
             // no effort change. A second such reply in the same streak ends the run as Pi would.
             if (noActionReply(event.message) && event.outcome === "completed" && !ctx.signal?.aborted &&
-                event.context.pendingMessages.length === 0 && settingsFor().getCompactionSettings(ctx.model).enabled &&
+                event.context.pendingMessages.length === 0 /* anything queued, deliberately not the predicate */ && settingsFor().getCompactionSettings(ctx.model).enabled &&
                 firstNoActionInStreak(ctx.sessionManager.getBranch(), event.messageEntryId)) {
                 const entries: SessionBoundaryDraft[] = [...(atBoundary(event, ctx, "run-end", false)?.entries ?? event.entries),
                     { type: "context_edit", targetId: event.messageEntryId, replacement: null }];
