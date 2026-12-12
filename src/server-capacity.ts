@@ -24,6 +24,10 @@ export type Evidence =
     | { kind: "transient"; failures: number; retryAt: number };
 
 class Transient extends Error {}
+/** The unprojected context behind a `context()` view. */
+const RAW = Symbol("pi-tuck raw context");
+/** The context as Pi gave it: this owner reads its source, never its own projection. */
+const raw = <C extends ExtensionContext>(ctx: C): C => (ctx as C & { [RAW]?: C })?.[RAW] ?? ctx;
 type Fetch = typeof fetch;
 
 /** A positive safe integer, else undefined. */
@@ -83,6 +87,8 @@ export class ServerCapacity {
     /** Endpoints whose first discovery a run already waited for: an unknown never waits twice. */
     private readonly waited = new Set<string>();
     private readonly views = new WeakMap<object, { limit: number; model: Model }>();
+    /** Every model this owner made: input to nothing but consumers. */
+    private readonly projections = new WeakSet<object>();
     private generation = 0;
     private runs = 0;
     private endpoint: Endpoint | undefined;
@@ -97,8 +103,8 @@ export class ServerCapacity {
 
     /** Before a run's planning: read or re-read the limit, then snapshot it. Waits at most `waitMs`, and only for a first discovery or a
      * re-check of a verified limit; unknown and unsupported never wait. Never throws. */
-    async prepare(ctx: ExtensionContext): Promise<void> {
-        const generation = this.generation, model = ctx.model;
+    async prepare(view: ExtensionContext): Promise<void> {
+        const ctx = raw(view), generation = this.generation, model = ctx.model;
         try {
             const endpoint = model ? await customEndpoint(ctx, this.deps.agentDir) : undefined;
             if (generation !== this.generation) return;
@@ -125,8 +131,8 @@ export class ServerCapacity {
     }
 
     /** A refusal naming its limit lowers this endpoint's limit at once, for the retry in the same run. */
-    learnRefusal(message: { provider?: string; model?: string; errorMessage?: string }, ctx: ExtensionContext): void {
-        const limit = refusalLimit(message.errorMessage), endpoint = this.endpoint, model = ctx.model;
+    learnRefusal(message: { provider?: string; model?: string; errorMessage?: string }, view: ExtensionContext): void {
+        const ctx = raw(view), limit = refusalLimit(message.errorMessage), endpoint = this.endpoint, model = ctx.model;
         if (limit === undefined || !endpoint || !model || `${message.provider}/${message.model}` !== endpoint.ref || endpoint.ref !== `${model.provider}/${model.id}`) return;
         this.refused.set(endpoint.key, Math.min(limit, this.refused.get(endpoint.key) ?? Infinity));
         this.snapshot = this.snapshotFor(model, endpoint);
@@ -135,11 +141,13 @@ export class ServerCapacity {
     /** The model as planning and Pi's clamp should see it: its window lowered to this run's verified limit, else the model itself. */
     model<M extends Model | undefined>(model: M): M {
         const s = this.snapshot;
+        if (model && this.projections.has(model)) return model;
         if (!model || !s || s.ref !== `${model.provider}/${model.id}` || s.api !== model.api || s.declared !== model.contextWindow) return model;
         const cached = this.views.get(model);
         if (cached?.limit === s.limit) return cached.model as M;
         const lowered = { ...model, contextWindow: s.limit };
         this.views.set(model, { limit: s.limit, model: lowered });
+        this.projections.add(lowered);
         return lowered as M;
     }
 
@@ -148,6 +156,7 @@ export class ServerCapacity {
         if (!ctx || typeof ctx !== "object") return ctx;
         return new Proxy(ctx, {
             get: (target, property) => {
+                if (property === RAW) return raw(target);
                 if (property === "model") return this.model(target.model);
                 const value = Reflect.get(target, property, target);
                 return typeof value === "function" ? value.bind(target) : value;
@@ -171,7 +180,7 @@ export class ServerCapacity {
 
     /** On the verified Ollama path, send the clamped reply cap in the one field Ollama enforces; every other payload is unchanged. */
     payload(payload: unknown, ctx: ExtensionContext): Record<string, unknown> | undefined {
-        const s = this.applies(ctx.model), body = payload as Record<string, unknown> | null;
+        const s = this.applies(raw(ctx).model), body = payload as Record<string, unknown> | null;
         if (!s?.ollama || !body || typeof body !== "object" || typeof body.max_completion_tokens !== "number") return undefined;
         const { max_completion_tokens: cap, ...rest } = body;
         return { ...rest, max_tokens: typeof body.max_tokens === "number" ? Math.min(body.max_tokens, cap as number) : cap };
@@ -187,7 +196,8 @@ export class ServerCapacity {
     /** This run's snapshot when it is for this model, seen declared or already lowered. */
     private applies(model: Model | undefined): Snapshot | undefined {
         const s = this.snapshot;
-        return model && s && s.ref === `${model.provider}/${model.id}` && s.api === model.api && (model.contextWindow === s.declared || model.contextWindow === s.limit) ? s : undefined;
+        if (!model || !s || s.ref !== `${model.provider}/${model.id}` || s.api !== model.api) return undefined;
+        return model.contextWindow === s.declared || this.projections.has(model) && model.contextWindow === s.limit ? s : undefined;
     }
 
     private snapshotFor(model: Model, endpoint: Endpoint): Snapshot | undefined {

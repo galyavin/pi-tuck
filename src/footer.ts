@@ -49,7 +49,7 @@ export function footerFigures(ctx: ExtensionContext, cutPoint: number | undefine
 	const home = process.env.HOME || process.env.USERPROFILE;
 	const pwd = home && (ctx.cwd === home || ctx.cwd.startsWith(home + "/") || ctx.cwd.startsWith(home + "\\")) ? "~" + ctx.cwd.slice(home.length) : ctx.cwd;
 	const model = ctx.model ? ctx.model.reasoning ? `${ctx.model.id} · ${thinking && thinking !== "off" ? thinking : "thinking off"}` : ctx.model.id : "no-model";
-	return { tokens, estimated, cut: cutPoint, cuts: ours.length, window: usage?.contextWindow ?? ctx.model?.contextWindow ?? 0, cost, model, pwd, session: ctx.sessionManager.getSessionName?.() };
+	return { tokens, estimated, cut: cutPoint, cuts: ours.length, window: ctx.model?.contextWindow ?? usage?.contextWindow ?? 0, cost, model, pwd, session: ctx.sessionManager.getSessionName?.() };
 }
 
 /** A bar of `cells` cells that fills toward the trim point: full means pi-tuck trims. */

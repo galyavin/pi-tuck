@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { ServerCapacity, ollamaEvidence, refusalLimit, OLLAMA_CONTEXT_DOCS, SERVER_WINDOW_ENTRY } from '../src/server-capacity';
 import { customEndpoint } from '../src/config-check';
 import type { Api, Model } from '@earendil-works/pi-ai';
+import { footerFigures } from '../src/footer';
 
 // llama.cpp's refusal body, captured from a real llama-server (bee, 2026-12-12) with a 2,048-token context.
 const LLAMA_REFUSAL = '{"error":{"code":400,"message":"request (18919 tokens) exceeds the available context size (2048 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":18919,"n_ctx":2048}}';
@@ -230,4 +231,51 @@ test.each(['max_completion_tokens', 'max_tokens'] as const)('Pi clamps a tiny ve
     expect(sent!.max_completion_tokens).toBeUndefined();
     expect(sent!.max_tokens).toBeGreaterThan(0);
     expect(sent!.max_tokens).toBeLessThan(4096);
+});
+
+test('consecutive runs through the wrapped registration keep the verified window: changes, failures, resume, custom starts, refusals', async () => {
+    let show: Reply = { json: { serving_context_length: 8192 } };
+    const { fetchImpl } = server(OLLAMA, () => show === 'network' ? Promise.reject(new TypeError('x')) : Promise.resolve(new Response(JSON.stringify((show as { json: unknown }).json))));
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
+    type Handler = (event: unknown, ctx: never) => unknown;
+    const handlers = new Map<string, Handler>();
+    const host = { on: (event: string, handler: Handler) => { handlers.set(event, handler); } };
+    const seen: { plan: number; stream: number; rewritten: boolean }[] = [];
+    const record = (ctx: { model: Model<Api> }) => seen.push({ plan: ctx.model.contextWindow, stream: capacity.model(declared).contextWindow,
+        rewritten: capacity.payload({ max_completion_tokens: 100 }, ctx as never) !== undefined });
+    const api = capacity.api(host);
+    api.on('input', async (_event: unknown, ctx: never) => { await capacity.prepare(ctx); record(ctx); });
+    api.on('before_agent_start', async (_event: unknown, ctx: never) => { await capacity.prepare(ctx); record(ctx); });
+    api.on('message_end', (event: unknown, ctx: never) => { capacity.learnRefusal(event as never, ctx); record(ctx); });
+    const declared = model();
+    const { ctx } = context(declared);
+    const turn = async (event = 'input') => { await handlers.get(event)!({}, ctx as never); return seen.at(-1); };
+    const at = (plan: number, rewritten = plan < 131_072) => ({ plan, stream: plan, rewritten });
+    for (let run = 0; run < 6; run++) expect(await turn()).toEqual(at(8192));
+    show = { json: { serving_context_length: 4096 } };
+    expect(await turn()).toEqual(at(4096));
+    show = 'network';
+    expect(await turn()).toEqual(at(4096)); // a failed re-check keeps the last verified limit
+    show = { json: { serving_context_length: 0 } };
+    expect(await turn()).toEqual(at(131_072));
+    show = { json: { serving_context_length: 8192 } };
+    capacity.resetModel(); // a model switch back
+    expect(await turn()).toEqual(at(8192));
+    capacity.resetSession(); // resume
+    for (let run = 0; run < 3; run++) expect(await turn()).toEqual(at(8192));
+    for (let run = 0; run < 3; run++) expect(await turn('before_agent_start')).toEqual(at(8192)); // custom starts
+    await handlers.get('message_end')!({ provider: 'ollama', model: 'qwen', errorMessage: LLAMA_REFUSAL }, ctx as never);
+    expect(seen.at(-1)).toEqual(at(2048));
+    for (let run = 0; run < 3; run++) expect(await turn()).toEqual(at(2048));
+});
+
+test('the footer shows the verified window, not the one Pi reports from models.json', async () => {
+    const { fetchImpl } = server(OLLAMA, { json: { serving_context_length: 8192 } });
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
+    const { ctx } = context();
+    const full = Object.assign(ctx, { cwd: '/w', getContextUsage: () => ({ tokens: 1000, contextWindow: 131_072 }),
+        sessionManager: { getEntries: () => [], getBranch: () => [], getSessionName: () => undefined } });
+    expect(footerFigures(capacity.context(full as never), undefined, undefined).window).toBe(131_072);
+    await capacity.prepare(full as never);
+    expect(footerFigures(capacity.context(full as never), undefined, undefined).window).toBe(8192);
 });
