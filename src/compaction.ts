@@ -371,6 +371,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (stateFor(ctx).kind === "active") return false;
         resetRun();
         lengthStop = undefined;
+        coldCandidate = undefined; // a cold-cache cut armed while on must not fire after the switch (declared below; read only when called)
         return true;
     };
     const promptRefusal = () => new Refusal("Prompt check failed: the whole starting prompt cannot fit after cutting to the band and room, shrinking the summary and clipping fresh results. Shorten the prompt or choose a model with a larger context window, then retry");
@@ -400,8 +401,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
         if (coldReport) {
+            // A server mark seen while compaction is off or the host inactive is discarded: the wrapper is inert then, and writes nothing.
             const server = coldReport; coldReport = undefined;
-            if (!savedProgressServer(ctx.sessionManager.getBranch(), server)) pi.appendEntry(COLD_SERVER_ENTRY, server);
+            if (!(standDown(ctx) || !active()) && !savedProgressServer(ctx.sessionManager.getBranch(), server)) pi.appendEntry(COLD_SERVER_ENTRY, server);
         }
         if (standDown(ctx)) return;
         const responseMessage = event.message;
@@ -453,11 +455,15 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     let ownCap: number | undefined;
     const providerPayload = async (event: { payload: unknown }, ctx: ExtensionContext) => {
         ownCap = undefined;
+        // Standing down, or the host inactive: the ordinary request goes out unchanged, and nothing waits on the model check.
+        if (standDown(ctx) || !active()) return undefined;
         const model = ctx.model;
         if (model?.api !== "openai-completions") return undefined;
         const body = event.payload as Record<string, unknown> | null;
         if (body && typeof body === "object" && body.continue_final_message !== undefined) return undefined;
         await pendingCheck;
+        // The setting can flip while the check is pending.
+        if (standDown(ctx) || !active()) return undefined;
         const efforts = serverEfforts.get(`${model.provider}/${model.id}`);
         if (actNowPayload(event.payload, undefined)) {
             const rewritten = actNowPayload(event.payload, lowestEffort(efforts))!;
@@ -473,9 +479,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // A verified Ollama window's max_tokens translation happens at the provider boundary (server-capacity.ts), where the request's base is known.
     pi.on("before_provider_request", providerPayload);
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
-    pi.on("message_start", (event, ctx) => { if (isOperatorInput(event.message)) rearmLengthRetry(ctx); });
+    pi.on("message_start", (event, ctx) => { if (standDown(ctx) || !active()) return; if (isOperatorInput(event.message)) rearmLengthRetry(ctx); });
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
+        if (standDown(ctx) || !active()) { lengthStop = undefined; return; } // off or inactive: no re-arm, no length stop recorded, no stale one kept
         if (event.message.stopReason !== "error" && event.message.stopReason !== "length") rearmLengthRetry(ctx);
         lengthStop = event.message.stopReason === "length" ? {
             kind: event.message.content && thinkingOnlyLength(event.message) ? "thinking" : "output",
@@ -1438,6 +1445,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     const coldArm = (model: { provider: string; api: string; id: string }, context: TranscriptContext): ColdArm | undefined => {
         const candidate = coldCandidate; coldCandidate = undefined;
+        // Compaction may have been switched off since the context that armed this request.
+        if (candidate && (standDown(candidate.ctx) || !active())) return undefined;
         if (!candidate || candidate.key !== `${model.provider}/${model.id}` || context.messages.length !== candidate.length ||
             JSON.stringify(context.messages.at(-1)) !== candidate.last) return undefined;
         const server: ProgressServer = { provider: model.provider, api: model.api, id: model.id };
