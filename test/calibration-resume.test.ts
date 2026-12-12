@@ -111,7 +111,7 @@ test('D8: ratios around the old ceiling agree live and cold', async () => {
  }
 });
 
-test('D8: a stale outlier expires identically live and cold, after the 33rd pair (the seed holds a slot) and not before', async () => {
+test('D8: a stale outlier expires identically live and cold: it leaves after 32 later learned values (pair 33, counting the outlier), not before', async () => {
  for (const [pairs, expected] of [[CALIBRATION_WINDOW, 2], [CALIBRATION_WINDOW + 1, 1.1]] as const) {
   const { manager } = sessionWith([]), f: number[] = [], d = await drive(manager, { observeBudget: b => f.push(b.factor) });
   try {
@@ -163,4 +163,17 @@ test('D8: restore stays bounded by the given bound; a non-number invalidates the
 
 test('D8: the compactor itself passes the model window (a stored 1.8 is not clamped to 1.5)', async () => {
  expect(await factorOf(sessionWith([stampWindow([1.8])]).manager)).toBe(1.8);
+});
+
+test('D8 recovery: a session refused at ratio 9 stays refused after Resume, a refusal adds no pair, and a total input of 10k still passes (l4recover)', async () => {
+ const { manager } = sessionWith([]), d = await drive(manager);
+ try {
+  await d.start(); await d.offer(10000); await d.reply(reporting(90000));
+  await d.offer(110000);
+  expect(d.errors.map(String).join(' ')).toContain(CAPACITY);
+ } finally { await d.close(); }
+ expect(seedWindow(manager.getBranch(), KEY, MODEL.contextWindow)).toEqual([1, 9]);
+ expect((await guarded(manager, 110000)).join(' ')).toContain(CAPACITY);
+ expect(await guarded(manager, 10000)).toEqual([]);
+ expect(await factorOf(manager)).toBe(9);
 });
