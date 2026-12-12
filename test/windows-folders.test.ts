@@ -36,7 +36,7 @@ const agent = win32.join('C:\\Users\\Ada', '.pi', 'agent');
 test('settings use the joined Windows agent folder and load the configured cut point', async () => {
   await extension({ on: () => {} } as unknown as ExtensionAPI);
   expect(state.settings).toEqual([win32.join(agent, 'pi-tuck.json')]);
-  expect(state.options).toEqual([{ cutAt: 0.6 }]);
+  expect(state.options).toEqual([{ cutAt: 0.6, capacity: expect.any(Object) }]);
 });
 
 test('Windows checks and writes the joined home marker without inspecting or deleting candidates', async () => {

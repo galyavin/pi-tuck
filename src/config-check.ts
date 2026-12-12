@@ -121,25 +121,44 @@ export function rememberNo(settingsPath: string, ref: string, finding: Finding):
 /** ask false (pi-tuck.json "modelCheck": false): never ask; the findings still go to the session and /tuck. */
 export interface CheckDeps { agentDir: string; fetch?: typeof fetch; now?: () => Date; ask?: boolean }
 
+/** A custom endpoint from models.json: the scope of every server read pi-tuck makes. `key` changes with the endpoint, the model and its
+ * declared window, so a config change never reuses an older answer. `root` is the base URL without its trailing /v1. */
+export interface Endpoint { key: string; ref: string; id: string; base: string; root: string; headers: Record<string, string> }
+
+/** The session model's endpoint when its provider is defined in models.json with a baseUrl and lists the model; else undefined. */
+export async function customEndpoint(ctx: ExtensionContext, agentDir: string): Promise<Endpoint | undefined> {
+	const model = ctx.model, registry = ctx.modelRegistry as { getApiKeyAndHeaders?: (m: unknown) => Promise<{ ok: boolean; apiKey?: string; headers?: Record<string, string>; baseUrl?: string }> } | undefined;
+	if (!model || typeof registry?.getApiKeyAndHeaders !== "function") return undefined;
+	let file: ModelsFile;
+	try { file = JSON.parse(stripComments(readFileSync(join(agentDir, "models.json"), "utf8"))) as ModelsFile; } catch { return undefined; }
+	const provider = file.providers?.[model.provider];
+	if (typeof provider?.baseUrl !== "string" || !provider.models?.some(m => m.id === model.id)) return undefined;
+	const auth = await registry.getApiKeyAndHeaders(model);
+	if (!auth.ok) return undefined;
+	const base = (auth.baseUrl ?? model.baseUrl ?? provider.baseUrl).replace(/\/+$/, "");
+	const headers: Record<string, string> = { ...(auth.apiKey ? { Authorization: `Bearer ${auth.apiKey}` } : {}), ...auth.headers };
+	const ref = `${model.provider}/${model.id}`;
+	return { key: `${base}|${ref}|${model.contextWindow}`, ref, id: model.id, base, root: base.replace(/\/v1$/, ""), headers };
+}
+
+/** vLLM's `max_model_len` for an endpoint key, as this process's check read it: the server's per-request limit. */
+export const serverWindows = new Map<string, number>();
+
 /** One check of the session's model. Resolves when done; never throws. */
 export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: ExtensionContext, deps: CheckDeps): Promise<void> {
 	try {
-		const model = ctx.model, registry = ctx.modelRegistry as { getApiKeyAndHeaders?: (m: unknown) => Promise<{ ok: boolean; apiKey?: string; headers?: Record<string, string>; baseUrl?: string }> } | undefined;
-		if (!model || typeof registry?.getApiKeyAndHeaders !== "function") return;
-		const modelsPath = join(deps.agentDir, "models.json"), settingsPath = join(deps.agentDir, "pi-tuck.json");
-		let file: ModelsFile;
-		try { file = JSON.parse(stripComments(readFileSync(modelsPath, "utf8"))) as ModelsFile; } catch { return; }
-		const provider = file.providers?.[model.provider];
-		if (typeof provider?.baseUrl !== "string" || !provider.models?.some(m => m.id === model.id)) return;
-		const auth = await registry.getApiKeyAndHeaders(model);
-		if (!auth.ok) return;
-		const base = (auth.baseUrl ?? model.baseUrl ?? provider.baseUrl).replace(/\/+$/, "");
-		const headers: Record<string, string> = { ...(auth.apiKey ? { Authorization: `Bearer ${auth.apiKey}` } : {}), ...auth.headers };
-		const response = await (deps.fetch ?? fetch)(`${base}/models`, { headers, signal: AbortSignal.timeout(10_000) });
+		const model = ctx.model;
+		const endpoint = model ? await customEndpoint(ctx, deps.agentDir) : undefined;
+		if (!model || !endpoint) return;
+		const settingsPath = join(deps.agentDir, "pi-tuck.json"), modelsPath = join(deps.agentDir, "models.json");
+		const response = await (deps.fetch ?? fetch)(`${endpoint.base}/models`, { headers: endpoint.headers, signal: AbortSignal.timeout(10_000) });
 		if (!response.ok) return;
-		const server = serverModel(await response.json(), model.id);
+		const body = await response.json();
+		const server = serverModel(body, model.id);
 		if (!server) return;
-		const ref = `${model.provider}/${model.id}`;
+		const maxModelLen = (body as { data?: { id?: unknown; max_model_len?: unknown }[] }).data?.find(m => m?.id === model.id)?.max_model_len;
+		if (Number.isSafeInteger(maxModelLen) && (maxModelLen as number) > 0) serverWindows.set(endpoint.key, maxModelLen as number);
+		const ref = endpoint.ref;
 		if (server.efforts) serverEfforts.set(ref, server.efforts);
 		const no = declined(settingsPath)[ref] ?? {};
 		const open = findings(model as never, server).filter(f => no[f.kind] !== f.server);

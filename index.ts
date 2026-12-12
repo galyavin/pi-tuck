@@ -7,7 +7,8 @@ import { notify } from "./src/notify";
 import type { LlamaContinuation } from "./src/llama-continuation";
 import { cleanupLegacyFiles } from "./src/legacy-cleanup";
 import { installFooter } from "./src/footer";
-import { installConfigCheck } from "./src/config-check";
+import { installConfigCheck, serverWindows } from "./src/config-check";
+import { ServerCapacity } from "./src/server-capacity";
 import { installRunPolicy } from "./src/run-policy";
 
 export type { CompactionOptions } from "./src/compaction";
@@ -41,8 +42,10 @@ export default async function (pi: ExtensionAPI) {
 		});
 		return;
 	}
-	const handle = await installCompaction(pi, { cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model });
-	if (settings.footer !== false) installFooter(pi, ctx => handle.cutPoint(ctx), settings.showCost === true);
+	// The server's verified window: planning, the footer and Pi's reply clamp read the model through it.
+	const capacity = new ServerCapacity({ agentDir: getAgentDir(), serverWindow: key => serverWindows.get(key), appendEntry: (type, data) => pi.appendEntry(type, data) });
+	const handle = await installCompaction(pi, { cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model, capacity });
+	if (settings.footer !== false) installFooter(capacity.api(pi), ctx => handle.cutPoint(ctx), settings.showCost === true);
 	installConfigCheck(pi, { agentDir: getAgentDir(), ask: settings.modelCheck !== false });
 	// Cold-cache cut: Chat Completions providers without a built-in base (models.json servers) stream through this wrapper. It changes a
 	// request only on a server whose streams show llama-server timings; every other request passes through unchanged.
@@ -53,7 +56,8 @@ export default async function (pi: ExtensionAPI) {
 		]);
 		const base = getApiProvider("openai-completions");
 		if (!base) throw new Error("Pi's Chat Completions provider is unavailable");
-		registerApiProvider({ api: "openai-completions", stream: base.stream, streamSimple: coldCutStream(base.streamSimple, handle.coldArm, handle.coldMark) }, "pi-tuck");
+		const cold = coldCutStream(base.streamSimple, handle.coldArm, handle.coldMark);
+		registerApiProvider({ api: "openai-completions", stream: base.stream, streamSimple: ((model, context, options) => cold(capacity.model(model), context, options)) as typeof cold }, "pi-tuck");
 	} catch (error) {
 		coldError = `pi-tuck: cold-cache trims unavailable: ${String(error)}`;
 	}

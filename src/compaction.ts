@@ -28,6 +28,7 @@ import { COLD_CUT_REASON, COLD_FLOOR_SHARE, COLD_HIT_SHARE, hitShare, lastCutWas
 import { CONTINUATION_CACHE_MISS, LOADED_VERSION, statusText } from "./status.js";
 import { ImageRecallInput, historyImage, historyAround } from "./history-image.js";
 import { notify } from "./notify.js";
+import type { ServerCapacity } from "./server-capacity.js";
 import { applyHistoryTools, historyToolDeclarations, historyToolNames, stageHistoryTools } from "./history-tools.js";
 
 const query = Type.String({ minLength: 1, maxLength: MAX_RECALL_QUERY_CHARACTERS });
@@ -283,9 +284,14 @@ export interface CompactionOptions {
 	assertAccess?: () => void;
 	/** Host-owned rejection policy; an irrevocable host veto still requires host recovery. */
 	fail?: (error: unknown) => void;
+	/** The server's verified window (server-capacity.ts): every handler here reads the model through it. */
+	capacity?: ServerCapacity;
 }
 
 export async function installCompaction(pi: ExtensionAPI, options: CompactionOptions = {}) {
+    const capacity = options.capacity;
+    // Every handler sees the model with this run's verified window; with none verified it is the model itself.
+    if (capacity) pi = capacity.api(pi);
     const piMath = await loadPiRequestMath();
     const piMargin = options.requestReserve ? 0 : await piContextSafetyMargin(piMath);
     const piClamp = piMath?.clampMaxTokensToContext;
@@ -332,7 +338,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     pi.on("session_compact", (_event, ctx) => observe(ctx));
     pi.on("session_shutdown", () => { recorder.stop("session-shutdown"); });
     pi.registerCommand("tuck", { description: "pi-tuck's state in this session: version, cuts, cut point, search", handler: async (_args, ctx) => {
-        ctx.ui.notify(statusText({ version: LOADED_VERSION, active: active(), compaction: stateFor(ctx), branch: ctx.sessionManager.getBranch(), cutAt: options.cutAt, cacheSensitive: preservePrefix(ctx), pending: view(ctx).pending, cutPoint: cutPoint(ctx), trigger: activeTrigger(ctx), hitShare: hitShare(ctx.sessionManager.getBranch()), coldCut: lastCutWasCold(ctx.sessionManager.getBranch()) }), "info");
+        ctx.ui.notify(statusText({ version: LOADED_VERSION, active: active(), compaction: stateFor(ctx), branch: ctx.sessionManager.getBranch(), cutAt: options.cutAt, cacheSensitive: preservePrefix(ctx), pending: view(ctx).pending, cutPoint: cutPoint(ctx), trigger: activeTrigger(ctx), hitShare: hitShare(ctx.sessionManager.getBranch()), coldCut: lastCutWasCold(ctx.sessionManager.getBranch()), serverWindow: capacity?.describe(ctx.model) }), "info");
     } });
     // Pi's native start/settled events bracket the run and its post-turn cuts.
     let run: Run | undefined;
@@ -369,6 +375,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         return calibration.identity;
     };
     pi.on("model_select", (_event, ctx) => {
+        capacity?.resetModel();
         calibration.select(ctx);
         if (run) run.rejectedBudget = undefined;
     });
@@ -400,6 +407,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const paired = calibration.pending; calibration.pending = undefined;
         const key = identityFor(ctx), message = event.message;
         const overflow = message.stopReason === "error" && isContextOverflow(message);
+        if (overflow) capacity?.learnRefusal(message, ctx);
         if (!paired || !key || paired.identity !== key || !active() || failure() || ctx.signal?.aborted || (message.errorMessage && !overflow) ||
             message.provider !== ctx.model?.provider || message.model !== ctx.model.id || message.api !== ctx.model.api ||
             (!overflow && !["stop", "toolUse", "length"].includes(message.stopReason)) ||
@@ -438,7 +446,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // zero-tuning cap (reasoning models) and effort mirror. The cap pi-tuck set is kept: a stop at it is a full-cap stop, not a squeezed one.
     // The continuation model keeps its configured cap: its continuation only follows a stop at exactly that cap.
     let ownCap: number | undefined;
-    pi.on("before_provider_request", async (event, ctx) => {
+    const providerPayload = async (event: { payload: unknown }, ctx: ExtensionContext) => {
         ownCap = undefined;
         const model = ctx.model;
         if (model?.api !== "openai-completions") return undefined;
@@ -456,6 +464,11 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const rewritten = zeroTuningPayload(event.payload, cap, efforts !== undefined);
         ownCap = rewritten?.cap;
         return rewritten?.payload;
+    };
+    // On a verified Ollama window the reply cap Pi clamped to it goes out as max_tokens, the one field Ollama enforces; else unchanged.
+    pi.on("before_provider_request", async (event, ctx) => {
+        const payload = await providerPayload(event, ctx);
+        return capacity?.payload(payload ?? event.payload, ctx) ?? payload;
     });
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
     pi.on("message_start", (event, ctx) => { if (event.message.role === "user" && textOf(event.message.content) !== ACT_NOW) rearmLengthRetry(ctx); });
@@ -691,7 +704,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (!ctx.isIdle() || run?.phase === "starting") return; // steering joins the existing run
         beginRun("decided");
         const decision = run!;
-        try { syncHistoryTools(ctx); await preflight(ctx, incomingTokens(event.text, event.images),
+        try { await capacity?.prepare(ctx); syncHistoryTools(ctx); await preflight(ctx, incomingTokens(event.text, event.images),
             [{ role: "user", content: [{ type: "text", text: event.text }, ...(event.images ?? [])], timestamp: 0 }], ctx.getSystemPrompt(), pi.getActiveTools()); syncHistoryTools(ctx); }
         catch (error) { fail(error, ctx); }
         // Pi normally reaches its pre-run threshold check within microtasks. Auth I/O or a later extension's input I/O can make a
@@ -835,7 +848,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 		}
 	});
 	pi.on("session_before_tree", (event, ctx) => !standDown(ctx) && event.preparation.userWantsSummary ? { cancel: true } : undefined);
-    pi.on("session_start", (_event, ctx) => { resetRun(true); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
+    pi.on("session_start", (_event, ctx) => { capacity?.resetSession(); resetRun(true); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
     const historyToolsEnabled = (ctx: ExtensionContext) => stateFor(ctx).kind === "active" && view(ctx).hasTuckCut;
     const syncHistoryTools = (ctx: ExtensionContext) => { if (active()) applyHistoryTools(pi, historyToolsEnabled(ctx)); };
     pi.on("session_start", (_event, ctx) => syncHistoryTools(ctx));
@@ -977,9 +990,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         try {
             syncHistoryTools(ctx);
             if (prompted) access(); // decided on input; a failure latched there still stops the run
-            else await preflight(ctx, incomingEventTokens(event), [{ role: "user", timestamp: 0,
+            else { await capacity?.prepare(ctx); await preflight(ctx, incomingEventTokens(event), [{ role: "user", timestamp: 0,
                 content: event.messageType === "custom" ? event.message.content : [{ type: "text", text: event.prompt }, ...(event.images ?? [])] }], event.systemPrompt,
-                historyToolNames(pi, event.systemPromptOptions.selectedTools, historyToolsEnabled(ctx)));
+                historyToolNames(pi, event.systemPromptOptions.selectedTools, historyToolsEnabled(ctx))); }
             // Pi declares tool changes before turn_start, then snapshots executable tools in prepareRequest. Introduce our tools in
             // the request projection: recording an activation message here would shift every later session-global recall index.
             if (historyToolsEnabled(ctx)) stageHistoryTools(pi, ctx.sessionManager.buildSessionProjection().messages);
