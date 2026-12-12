@@ -73,7 +73,8 @@ export default async function (pi: ExtensionAPI) {
 			if (!native) throw new Error("Pi's Chat Completions provider is unavailable");
 			pi.registerProvider(continuation.model.split("/")[0]!, {
 				api: "openai-completions",
-				streamSimple: (cont => ((model, context, options) => cont(capacity.model(model), context, options)) as typeof cont)(llamaContinuationStream(continuation, native)),
+				// A verified Ollama window bypasses the continuation: one request with the clamp and the max_tokens cap.
+				streamSimple: capacity.stream(llamaContinuationStream(continuation, native), native),
 			});
 		} catch (error) {
 			continuationError = `pi-tuck: native continuation unavailable: ${String(error)}`;

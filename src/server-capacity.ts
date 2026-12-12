@@ -8,64 +8,62 @@ import { notify } from "./notify";
 /**
  * A local Ollama's fixed window, when the server states it. Ollama keeps only the end of a request longer than its window and answers
  * with HTTP 200, so a models.json window above it silently drops earlier messages. This is the one owner of that limit: planning, Pi's
- * reply clamp, the footer and /tuck read the model through it, snapshotted per run. With nothing verified everything reads the declared
- * window, unchanged, and no request differs.
- * Evidence, read-only: the server root says exactly "Ollama is running", and `/api/show` for the exact request model states a positive
- * `serving_context_length`. Only openai-completions providers defined in models.json are asked. Nothing persists across sessions.
+ * reply clamp, the cap field, the footer and /tuck read one snapshot per run. With nothing verified every request is unchanged.
+ * Evidence is a whitelist. Definitive: a 2xx root that says exactly "Ollama is running", then a parsed `/api/show` for the exact request
+ * model that states a positive `serving_context_length` (verified), an explicit 0 (Ollama, limit unknown) or a remote model; or a 2xx
+ * root with any other text (not Ollama). Everything else (errors, timeouts, other statuses, redirects, unreadable or unparsed bodies,
+ * a body without the field) proves nothing. After a verified window that keeps it, shown stale; before one it is a warning.
+ * Only openai-completions providers defined in models.json are asked. Nothing persists across sessions.
  * The owner reads Pi's raw model and config, never its own projection; the projection applies only where a consumer reads the model.
  */
 export const OLLAMA_CONTEXT_DOCS = "https://docs.ollama.com/context-length";
-/** Session entry for /tuck: a notice about the server window. */
+/** Session entry: a notice about the server window, for the record. /tuck reads the live state from the owner, not from entries. */
 export const SERVER_WINDOW_ENTRY = "pi-tuck-server-window";
-/** The footer status key while a verified window could not be re-checked. */
-export const STALE_STATUS = "pi-tuck-window";
+/** The footer status key while the window is not confirmed or its re-check did not answer. */
+export const WINDOW_STATUS = "pi-tuck-window";
 const WAIT_MS = 2_000, MAX_BACKOFF_RUNS = 32, READ_TIMEOUT_MS = 10_000;
 
 type Model = NonNullable<ExtensionContext["model"]>;
+/** A definitive answer. Anything else throws. */
 export type Evidence =
     | { kind: "verified"; limit: number }
-    /** Not Ollama, a remote model, automatic sizing or no limit stated; `localOllama` when the server is a confirmed local Ollama. */
-    | { kind: "unsupported"; localOllama: boolean }
-    /** No answer (network, timeout, 5xx); asked again after 1, 2, 4… runs, at most 32. */
-    | { kind: "transient"; failures: number; retryAt: number };
+    /** Confirmed local Ollama that states 0: no fixed limit known. */
+    | { kind: "unknown" }
+    /** Confirmed Ollama serving a remote model. */
+    | { kind: "remote" }
+    /** A server whose root answers, but not as Ollama. */
+    | { kind: "notOllama" };
 
-class Transient extends Error {}
 type Fetch = typeof fetch;
 /** The unprojected context behind a `context()` view. */
 const RAW = Symbol("pi-tuck raw context");
 /** The context as Pi gave it. */
 const raw = <C extends ExtensionContext>(ctx: C): C => (ctx as C & { [RAW]?: C })?.[RAW] ?? ctx;
+const TIMED_OUT = Symbol("timed out");
 
-/** A positive safe integer, else undefined. */
-const positive = (value: unknown): number | undefined => Number.isSafeInteger(value) && (value as number) > 0 ? value as number : undefined;
-/** A redirect is never followed: the endpoint's credentials go only to the endpoint. */
-const redirected = (response: Response) => response.type === "opaqueredirect" || response.status >= 300 && response.status < 400;
+const ok = (response: Response) => response.status >= 200 && response.status < 300 && response.type !== "opaqueredirect";
+const proves = (what: string): never => { throw new Error(`no evidence: ${what}`); };
 
-/** Ollama's per-request limit for the exact request model, as `/api/show` states it with no options. */
+/** Ollama's per-request limit for the exact request model, as `/api/show` states it with no options. Throws unless definitive. */
 export async function ollamaShow(endpoint: Endpoint, fetchImpl: Fetch, signal?: AbortSignal): Promise<Evidence> {
-    let response: Response;
-    try {
-        response = await fetchImpl(`${endpoint.root}/api/show`, { method: "POST", headers: { ...endpoint.headers, "Content-Type": "application/json" },
-            body: JSON.stringify({ model: endpoint.id }), redirect: "manual", signal });
-    } catch { throw new Transient(); }
-    if (response.status >= 500 || response.status === 429) throw new Transient();
-    if (!response.ok || redirected(response)) return { kind: "unsupported", localOllama: false };
-    let body: Record<string, unknown>;
-    try { body = await response.json() as Record<string, unknown>; } catch { return { kind: "unsupported", localOllama: false }; }
-    const remote = Boolean(body?.remote_host || body?.remote_model);
-    const limit = remote ? undefined : positive(body?.serving_context_length);
-    return limit === undefined ? { kind: "unsupported", localOllama: !remote } : { kind: "verified", limit };
+    const response = await fetchImpl(`${endpoint.root}/api/show`, { method: "POST", headers: { ...endpoint.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: endpoint.id }), redirect: "manual", signal });
+    if (!ok(response)) proves(`/api/show ${response.status}`);
+    const body = JSON.parse(await response.text()) as unknown;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return proves("/api/show body");
+    const show = body as Record<string, unknown>;
+    if (show.remote_host || show.remote_model) return { kind: "remote" };
+    const limit = show.serving_context_length;
+    if (limit === 0) return { kind: "unknown" };
+    if (Number.isSafeInteger(limit) && (limit as number) > 0) return { kind: "verified", limit: limit as number };
+    return proves("serving_context_length");
 }
 
-/** Identify Ollama by its root's exact text, then read the limit. Anything else is not Ollama. */
+/** Identify Ollama by its root's exact text, then read the limit. Throws unless definitive. */
 export async function ollamaEvidence(endpoint: Endpoint, fetchImpl: Fetch, signal?: AbortSignal): Promise<Evidence> {
-    let response: Response, text: string;
-    try {
-        response = await fetchImpl(`${endpoint.root}/`, { headers: endpoint.headers, redirect: "manual", signal });
-        text = await response.text();
-    } catch { throw new Transient(); }
-    if (response.status >= 500 || response.status === 429) throw new Transient();
-    if (!response.ok || redirected(response) || text !== "Ollama is running") return { kind: "unsupported", localOllama: false };
+    const response = await fetchImpl(`${endpoint.root}/`, { headers: endpoint.headers, redirect: "manual", signal });
+    if (!ok(response)) proves(`root ${response.status}`);
+    if (await response.text() !== "Ollama is running") return { kind: "notOllama" };
     return ollamaShow(endpoint, fetchImpl, signal);
 }
 
@@ -82,30 +80,26 @@ function configIdentity(model: Model, agentDir: string): string | undefined {
 export interface CapacityDeps {
     agentDir: string;
     fetch?: Fetch;
-    /** The bound on an awaited check; tests shorten it. */
+    /** The bound on an awaited check, registry lookup included; tests shorten it. */
     waitMs?: number;
     appendEntry?: (customType: string, data: unknown) => void;
 }
 
-/** This run's verified window. `lowered` when it is below the declared one; `stale` when this run's re-check did not answer. */
-interface Snapshot { ref: string; api: string; declared: number; limit: number; lowered: boolean; stale: boolean }
+/** What is known about one full identity: its config and resolved endpoint. */
+interface Known { key: string; endpoint: Endpoint; last?: Evidence; failures: number; retryAt: number; confirmedRun: number; pending?: Promise<void> }
+/** One run's frozen view; consumers on another generation, model or base get nothing. */
+interface Snapshot { generation: number; ref: string; api: string; base: string | undefined; declared: number; server: number; limit: number; lowered: boolean; stale: boolean }
+/** What the user is told for the current model: nothing, a stale verified window, or a window that is not confirmed. */
+type Condition = "verified" | "stale" | "unconfirmed" | "unknown" | "none";
 
 export class ServerCapacity {
-    /** The identity every field below belongs to; any change of it forgets them all. */
-    private identity: string | undefined;
-    private endpoint: Endpoint | undefined;
-    private state: Evidence | undefined;
-    private pending: Promise<void> | undefined;
-    /** The first discovery for this identity was already waited for: an unknown never waits twice. */
-    private waited = false;
-    /** The run whose check last answered with a verified limit. */
-    private confirmedRun = -1;
+    private record: Known | undefined;
     private generation = 0;
     private runs = 0;
     private snapshot: Snapshot | undefined;
-    private staleShown = false;
-    /** Models told about an unconfirmed limit this session. */
-    private readonly told = new Set<string>();
+    /** The condition last shown, with the identity and model it was for; a notice comes once per stretch of one condition. */
+    private shown: { key: string; condition: Condition; ref: string; declared: number } | undefined;
+    private status: string | undefined;
     private readonly views = new WeakMap<object, { limit: number; model: Model }>();
     /** Every model this owner made: read only by consumers, never projected again. */
     private readonly projections = new WeakSet<object>();
@@ -113,45 +107,40 @@ export class ServerCapacity {
     constructor(private readonly deps: CapacityDeps) {}
 
     /** A new session: nothing carries over, and the window is verified again. */
-    resetSession(): void { this.told.clear(); this.forget(); }
+    resetSession(ctx?: ExtensionContext): void { this.forget(); this.show(ctx, undefined); }
     /** A model switch: results begun before it are discarded, and the window is verified again. */
-    resetModel(): void { this.forget(); }
+    resetModel(ctx?: ExtensionContext): void { this.forget(); this.show(ctx, undefined); }
 
-    /** Before a run's planning: check the limit, then snapshot it. Waits at most `waitMs` in all, registry lookup included, and only for
-     * a first discovery or the re-check of a verified limit; unknown and unsupported never wait. Never throws. */
+    /** Before a run's planning: resolve the endpoint, check the limit, then freeze this run's snapshot. Waits at most `waitMs` for the
+     * endpoint and at most `waitMs` for a check, and only for a first check of an identity or the re-check of a verified limit. Never throws. */
     async prepare(view: ExtensionContext): Promise<void> {
-        const ctx = raw(view), model = ctx.model;
-        let identity: string | undefined;
-        try { identity = model ? configIdentity(model, this.deps.agentDir) : undefined; } catch { identity = undefined; }
-        if (!model || !identity) { this.forget(); this.showStale(ctx, false); return; }
-        if (identity !== this.identity) { this.forget(); this.identity = identity; }
-        const generation = this.generation, run = ++this.runs, state = this.state;
-        let failed = false;
-        const check = async (read: typeof ollamaEvidence) => {
-            const endpoint = await customEndpoint(ctx, this.deps.agentDir);
-            if (generation !== this.generation) return;
-            if (!endpoint || this.endpoint && this.endpoint.key !== endpoint.key) { failed = true; return; }
-            this.endpoint = endpoint;
-            await this.discover(endpoint, generation, read);
-        };
-        const guarded = (read: typeof ollamaEvidence) => check(read).catch(() => { failed = true; });
-        if (!state && !this.waited) { this.waited = true; await this.bounded(guarded(ollamaEvidence)); }
-        else if (!state) void guarded(ollamaEvidence);
-        else if (state.kind === "verified") await this.bounded(guarded(ollamaShow));
-        else if (state.kind === "transient" && run >= state.retryAt) void guarded(ollamaEvidence);
+        const ctx = raw(view), model = ctx.model, run = ++this.runs;
+        let config: string | undefined;
+        try { config = model ? configIdentity(model, this.deps.agentDir) : undefined; } catch { config = undefined; }
+        if (!model || !config) { this.forget(); this.show(ctx, undefined); return; }
+        let generation = this.generation;
+        const endpoint = await this.bounded(customEndpoint(ctx, this.deps.agentDir).catch(() => undefined));
         if (generation !== this.generation) return;
-        // A failed preparation (no endpoint, a changed endpoint, a broken registry) forgets everything: nothing unconfirmed is kept.
-        if (failed) { this.forget(); this.showStale(ctx, false); return; }
-        const now = this.state;
-        this.snapshot = now?.kind === "verified" ? { ref: `${model.provider}/${model.id}`, api: model.api, declared: model.contextWindow,
-            limit: now.limit, lowered: now.limit < model.contextWindow, stale: this.confirmedRun !== run } : undefined;
-        this.showStale(ctx, this.snapshot?.stale === true);
-        if (!this.snapshot && now?.kind === "unsupported" && now.localOllama && !this.told.has(`${model.provider}/${model.id}`)) {
-            this.told.add(`${model.provider}/${model.id}`);
-            this.tell(ctx, `pi-tuck: Ollama did not confirm the context limit for ${model.id}. Pi is planning for ${model.contextWindow} tokens. ` +
-                `A smaller server window can silently drop earlier messages. If you manage the server, set a fixed context size and match ` +
-                `Pi's contextWindow to it: ${OLLAMA_CONTEXT_DOCS}`);
-        }
+        // No endpoint (a failed or slow registry, a changed file): no identity, so no verification is borrowed; the user is told.
+        if (!endpoint || endpoint === TIMED_OUT) { this.forget(); this.show(ctx, { key: config, condition: "unconfirmed", model }); return; }
+        const key = `${config}|${endpoint.key}`;
+        if (key !== this.record?.key) { this.forget(); this.record = { key, endpoint, failures: 0, retryAt: 0, confirmedRun: -1 }; }
+        else this.record.endpoint = endpoint;
+        const record = this.record!;
+        generation = this.generation;
+        // Wait only for a check this run starts: a first check of the identity, or the re-check of a verified limit. A check still
+        // running from an earlier run, or a retry after failures, is not waited for.
+        const last = record.last, starts = !record.pending;
+        if (starts && (!last && record.failures === 0 || last?.kind === "verified")) await this.bounded(this.discover(record, generation));
+        else if (!last && run >= record.retryAt) void this.discover(record, generation);
+        if (generation !== this.generation) return;
+        const now = record.last;
+        this.snapshot = now?.kind === "verified" ? { generation, ref: `${model.provider}/${model.id}`, api: model.api, base: model.baseUrl,
+            declared: model.contextWindow, server: now.limit, limit: Math.min(now.limit, model.contextWindow), lowered: now.limit < model.contextWindow,
+            stale: record.confirmedRun !== run } : undefined;
+        const condition: Condition = this.snapshot ? this.snapshot.stale ? "stale" : "verified"
+            : !now ? "unconfirmed" : now.kind === "unknown" ? "unknown" : "none";
+        this.show(ctx, { key, condition, model });
     }
 
     /** The model as planning and Pi's clamp should see it: its window lowered to this run's verified limit, else the model itself. */
@@ -165,6 +154,16 @@ export class ServerCapacity {
         this.views.set(model, { limit: s.limit, model: lowered });
         this.projections.add(lowered);
         return lowered as M;
+    }
+
+    /** True when this run's verified window covers the model: its requests carry the clamp and the max_tokens cap. */
+    verified(model: Model | undefined): boolean { return this.applies(model) !== undefined; }
+
+    /** A stream that bypasses `continued` (llama.cpp's continuation) for a verified Ollama window: one request with the clamp and the
+     * translated cap. Other models stream through `continued` unchanged. */
+    stream<F extends (model: never, ...rest: never[]) => unknown>(continued: F, native: F): F {
+        return ((model: Model, ...rest: never[]) => this.verified(model) ? native(this.model(model) as never, ...rest)
+            : continued(model as never, ...rest)) as unknown as F;
     }
 
     /** The context with `model` read through `model()` at each access. */
@@ -198,71 +197,80 @@ export class ServerCapacity {
      * max_completion_tokens alone would reach Ollama as no cap at all. Every other payload is unchanged. */
     payload(payload: unknown, ctx: ExtensionContext): Record<string, unknown> | undefined {
         const body = payload as Record<string, unknown> | null;
-        if (!this.applies(raw(ctx).model) || !body || typeof body !== "object" || typeof body.max_completion_tokens !== "number") return undefined;
+        if (!this.verified(raw(ctx).model) || !body || typeof body !== "object" || typeof body.max_completion_tokens !== "number") return undefined;
         const { max_completion_tokens: cap, ...rest } = body;
         return { ...rest, max_tokens: typeof body.max_tokens === "number" ? Math.min(body.max_tokens, cap as number) : cap };
     }
 
-    /** For /tuck: the verified window in force, if any. */
+    /** For /tuck: the window state for this model now, if there is one to report. */
     describe(model: Model | undefined): string | undefined {
-        const s = this.applies(model);
-        if (!s) return undefined;
         const n = (v: number) => v.toLocaleString("en-US");
-        return `Server window: ${n(s.limit)} tokens, verified from Ollama` +
+        const s = this.applies(model);
+        if (s) return `Server window: ${n(s.server)} tokens, verified from Ollama` +
             (s.lowered ? ` (models.json says ${n(s.declared)}). Planning uses ${n(s.limit)}.` : `; models.json's ${n(s.declared)} fits.`) +
             (s.stale ? ` The last check did not answer: verification is stale, the last verified window holds.` : "");
+        const shown = this.shown;
+        if (!model || !shown || shown.ref !== `${model.provider}/${model.id}` || shown.declared !== model.contextWindow) return undefined;
+        if (shown.condition === "unconfirmed") return `Server window: not confirmed; the check did not complete. Planning uses models.json's ${n(shown.declared)}.`;
+        if (shown.condition === "unknown") return `Server window: Ollama did not state a fixed limit. Planning uses models.json's ${n(shown.declared)}.`;
+        return undefined;
     }
 
-    /** This run's snapshot when it is for this model: Pi's raw model, or one this owner lowered. */
+    /** This run's snapshot when it is for this model: Pi's raw model, or one this owner lowered, on the snapshot's base. */
     private applies(model: Model | undefined): Snapshot | undefined {
         const s = this.snapshot;
-        if (!model || !s || s.ref !== `${model.provider}/${model.id}` || s.api !== model.api) return undefined;
+        if (!model || !s || s.generation !== this.generation || s.ref !== `${model.provider}/${model.id}` || s.api !== model.api || s.base !== model.baseUrl) return undefined;
         return model.contextWindow === s.declared || this.projections.has(model) && model.contextWindow === s.limit ? s : undefined;
     }
 
     private forget(): void {
         this.generation++;
-        this.identity = undefined; this.endpoint = undefined; this.state = undefined; this.pending = undefined; this.snapshot = undefined;
-        this.waited = false; this.confirmedRun = -1;
+        this.record = undefined; this.snapshot = undefined;
     }
 
-    private tell(ctx: ExtensionContext, text: string): void {
+    /** The footer status and, once per stretch of one condition, a notice. Undefined: nothing to show (no candidate, or a reset). */
+    private show(ctx: ExtensionContext | undefined, next: { key: string; condition: Condition; model: Model } | undefined): void {
+        const status = next?.condition === "stale" ? "window check stale" : next?.condition === "unconfirmed" || next?.condition === "unknown" ? "window unconfirmed" : undefined;
+        if (ctx?.hasUI && status !== this.status) try { ctx.ui.setStatus(WINDOW_STATUS, status); } catch { /* an ended session */ }
+        if (ctx) this.status = status;
+        const before = this.shown;
+        this.shown = next && { key: next.key, condition: next.condition, ref: `${next.model.provider}/${next.model.id}`, declared: next.model.contextWindow };
+        if (!ctx || !next || before?.key === next.key && before.condition === next.condition) return;
+        const { model } = next, n = (v: number) => v.toLocaleString("en-US");
+        const text = next.condition === "stale" ? `pi-tuck: Ollama did not answer the context-limit check for ${model.id} in time. ` +
+                `Pi keeps planning for the last verified ${n(this.snapshot!.limit)} tokens until the check answers.`
+            : next.condition === "unconfirmed" ? `pi-tuck: the context-limit check for ${model.id} did not complete. Pi is planning for ` +
+                `${n(model.contextWindow)} tokens from models.json. If the server's window is smaller, it may silently drop earlier messages.`
+            : next.condition === "unknown" ? `pi-tuck: Ollama did not confirm the context limit for ${model.id}. Pi is planning for ` +
+                `${n(model.contextWindow)} tokens. A smaller server window can silently drop earlier messages. If you manage the server, set a ` +
+                `fixed context size and match Pi's contextWindow to it: ${OLLAMA_CONTEXT_DOCS}`
+            : undefined;
+        if (!text) return;
         notify(ctx, text, "warning");
-        this.deps.appendEntry?.(SERVER_WINDOW_ENTRY, { model: `${ctx.model?.provider}/${ctx.model?.id}`, text });
+        this.deps.appendEntry?.(SERVER_WINDOW_ENTRY, { model: `${model.provider}/${model.id}`, text });
     }
 
-    /** The footer shows a stale verification while it lasts; the notice comes once per stale stretch. */
-    private showStale(ctx: ExtensionContext, stale: boolean): void {
-        if (stale === this.staleShown) return;
-        this.staleShown = stale;
-        if (ctx.hasUI) try { ctx.ui.setStatus(STALE_STATUS, stale ? "window check stale" : undefined); } catch { /* an ended session */ }
-        const s = this.snapshot;
-        if (stale && s) this.tell(ctx, `pi-tuck: Ollama did not answer the context-limit check for ${ctx.model?.id} in time. ` +
-            `Pi keeps planning for the last verified ${s.limit} tokens until the check answers.`);
-    }
-
-    private discover(endpoint: Endpoint, generation: number, read: typeof ollamaEvidence): Promise<void> {
-        if (this.pending) return this.pending;
-        const job = read(endpoint, this.deps.fetch ?? fetch, AbortSignal.timeout(READ_TIMEOUT_MS)).then(
+    /** One check for the record, shared while it runs. Its result counts only for the record's generation and later runs. */
+    private discover(record: Known, generation: number): Promise<void> {
+        if (record.pending) return record.pending;
+        const job = ollamaEvidence(record.endpoint, this.deps.fetch ?? fetch, AbortSignal.timeout(READ_TIMEOUT_MS)).then(
             found => {
                 if (generation !== this.generation) return;
-                this.state = found;
-                if (found.kind === "verified") this.confirmedRun = this.runs;
+                record.last = found; record.failures = 0;
+                if (found.kind === "verified") record.confirmedRun = this.runs;
             },
-            error => {
-                if (generation !== this.generation || !(error instanceof Transient)) return;
-                const last = this.state;
-                if (last?.kind === "verified") return; // a failed re-check keeps the last verified limit, shown as stale
-                const failures = last?.kind === "transient" ? last.failures + 1 : 1;
-                this.state = { kind: "transient", failures, retryAt: this.runs + Math.min(2 ** (failures - 1), MAX_BACKOFF_RUNS) };
-            }).finally(() => { if (this.pending === job) this.pending = undefined; });
-        this.pending = job;
+            () => {
+                if (generation !== this.generation || record.last) return; // after a definitive answer, a failed check proves nothing new
+                record.failures++;
+                record.retryAt = this.runs + Math.min(2 ** (record.failures - 1), MAX_BACKOFF_RUNS);
+            }).finally(() => { if (record.pending === job) record.pending = undefined; });
+        record.pending = job;
         return job;
     }
 
-    private bounded(job: Promise<void>): Promise<void> {
+    private bounded<T>(job: Promise<T>): Promise<T | typeof TIMED_OUT> {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const wait = new Promise<void>(resolve => { timer = setTimeout(resolve, this.deps.waitMs ?? WAIT_MS); timer.unref?.(); });
+        const wait = new Promise<typeof TIMED_OUT>(resolve => { timer = setTimeout(() => resolve(TIMED_OUT), this.deps.waitMs ?? WAIT_MS); timer.unref?.(); });
         return Promise.race([job, wait]).finally(() => clearTimeout(timer));
     }
 }

@@ -33,7 +33,7 @@ export function statusText(input: {
     hitShare?: number;
     /** Whether the last trim on the branch was a cold-cache trim. */
     coldCut?: boolean;
-    /** The server's verified window, when it is below the configured one (server-capacity.ts). */
+    /** The server window's live state for the current model, from its owner (server-capacity.ts). */
     serverWindow?: string;
 }): string {
     if (!input.active) return `pi-tuck ${input.version} is inactive in this host.`;
@@ -47,7 +47,6 @@ export function statusText(input: {
     const now = input.cutPoint === undefined ? "" : ` (about ${count(input.cutPoint)} tokens with this model)`;
     const check = input.branch.filter(entry => entry.type === "custom" && entry.customType === "pi-tuck-config-check").at(-1)?.data as { model?: unknown; lines?: unknown; outcome?: unknown } | undefined;
     const checkLines = Array.isArray(check?.lines) ? [`models.json check for ${String(check!.model)} (${String(check!.outcome)}):`, ...check!.lines.map(line => `  ${String(line)}`)] : [];
-    const told = input.branch.filter(entry => entry.type === "custom" && entry.customType === "pi-tuck-server-window").at(-1)?.data as { text?: unknown } | undefined;
     const retries = input.branch.filter(entry => entry.type === "custom" && entry.customType === "pi-tuck-capacity" &&
         (entry.data as { kind?: unknown } | null | undefined)?.kind === "retry").length;
     return [
@@ -62,7 +61,7 @@ export function statusText(input: {
             : `Trim point: the room less a 2% margin${now}.` : `Trim point: cutAt ${input.cutAt} of the room, subject to the standard margin${now}. Remove cutAt from pi-tuck.json to use the default.`,
         ...(input.hitShare === undefined ? [] : [`Cache: about ${Math.round(100 * input.hitShare)}% of the carried prompt came from the server's cache over recent requests.` +
             (input.coldCut ? " The last trim was made when a large request found the cache cold." : "")]),
-        ...(input.serverWindow ? [input.serverWindow] : typeof told?.text === "string" ? [told.text.replace(/^pi-tuck: /, "")] : []),
+        ...(input.serverWindow ? [input.serverWindow] : []),
         "Search: by keyword.",
         ...checkLines,
     ].join("\n");

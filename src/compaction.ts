@@ -375,7 +375,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         return calibration.identity;
     };
     pi.on("model_select", (_event, ctx) => {
-        capacity?.resetModel();
+        capacity?.resetModel(ctx);
         calibration.select(ctx);
         if (run) run.rejectedBudget = undefined;
     });
@@ -847,7 +847,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 		}
 	});
 	pi.on("session_before_tree", (event, ctx) => !standDown(ctx) && event.preparation.userWantsSummary ? { cancel: true } : undefined);
-    pi.on("session_start", (_event, ctx) => { capacity?.resetSession(); resetRun(true); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
+    pi.on("session_start", (_event, ctx) => { capacity?.resetSession(ctx); resetRun(true); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
     const historyToolsEnabled = (ctx: ExtensionContext) => stateFor(ctx).kind === "active" && view(ctx).hasTuckCut;
     const syncHistoryTools = (ctx: ExtensionContext) => { if (active()) applyHistoryTools(pi, historyToolsEnabled(ctx)); };
     pi.on("session_start", (_event, ctx) => syncHistoryTools(ctx));
