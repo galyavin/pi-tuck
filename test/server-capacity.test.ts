@@ -67,7 +67,8 @@ test('Ollama evidence is a whitelist: definitive answers resolve, anything else 
     const nothing: [Reply, Reply][] = [
         ['network', OLLAMA], [{ status: 503, text: '' }, OLLAMA], [{ status: 404, text: 'Not Found' }, OLLAMA], [{ status: 301, text: '' }, OLLAMA],
         [OLLAMA, 'network'], [OLLAMA, { status: 404, json: { error: 'model not found' } }], [OLLAMA, { status: 408, text: '' }], [OLLAMA, { status: 429, text: '' }],
-        [OLLAMA, { json: {} }], [OLLAMA, { json: { error: 'unavailable' } }], [OLLAMA, { json: { model_info: {} } }], [OLLAMA, { json: { details: { format: 'gguf' } } }],
+        [OLLAMA, { json: {} }], [OLLAMA, { json: { error: 'unavailable' } }], [OLLAMA, { json: { ...AUTO, error: 'unavailable' } }],
+        [OLLAMA, { json: { ...AUTO, serving_context_length: 8192, error: 'unavailable' } }], [OLLAMA, { json: { serving_context_length: 0, error: 'x' } }], [OLLAMA, { json: { model_info: {} } }], [OLLAMA, { json: { details: { format: 'gguf' } } }],
         [OLLAMA, { json: { details: { family: 'llama' }, model_info: {} } }], [OLLAMA, { json: { details: [], model_info: {} } }],
         [OLLAMA, { json: { details: { format: 'gguf' }, model_info: [] } }], [OLLAMA, { json: { details: null, model_info: {} } }],
         [OLLAMA, { json: { ...AUTO, serving_context_length: null } }], [OLLAMA, { json: { ...AUTO, serving_context_length: '8192' } }], [OLLAMA, { json: { serving_context_length: '8192' } }], [OLLAMA, { json: { serving_context_length: 8192.5 } }],
@@ -151,7 +152,7 @@ test('verified, then an empty 200 {}, then recovery: a stale keep, never unknown
     const { ctx, statuses } = context();
     const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.get(WINDOW_STATUS) ?? 'fresh']; };
     expect(await at()).toEqual([8192, 'fresh']);
-    for (const empty of [{}, { error: 'unavailable' }]) {
+    for (const empty of [{}, { error: 'unavailable' }, { ...AUTO, error: 'unavailable' }]) {
         answer = empty;
         expect(await at()).toEqual([8192, 'window check stale']);
         expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toEqual({ max_tokens: 100 });

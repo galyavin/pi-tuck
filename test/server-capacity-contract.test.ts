@@ -339,7 +339,7 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
             : x < 0.85 ? { kind: 'transient' } : 'hold';
     };
     const transientShow = () => pick([() => { throw new TypeError('fetch failed'); }, () => json('', 503), () => json({ error: 'x' }, 404), () => json('', 408),
-        () => json('', 429), () => json({}), () => json({ error: 'unavailable' }), () => json({ model_info: {} }), () => json({ details: { family: 'llama' }, model_info: {} }), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301),
+        () => json('', 429), () => json({}), () => json({ error: 'unavailable' }), () => json({ ...AUTO, error: 'unavailable' }), () => json({ model_info: {} }), () => json({ details: { family: 'llama' }, model_info: {} }), () => json('{"serving_context_length": 81'), bodyTimeout, () => json([]), () => json('', 301),
         () => json({ serving_context_length: 8192, remote_host: [] }), () => json({ serving_context_length: 8192, remote_model: 7 }),
         () => json({ serving_context_length: pick([8192, 131_072]) }, 206), () => json({ serving_context_length: 8192, remote_host: 'r' }, 206),
         () => json({ serving_context_length: 8192, remote_host: ' ' }), () => json({ serving_context_length: 8192, remote_model: '' }),

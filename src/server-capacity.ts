@@ -6,14 +6,14 @@ import { customEndpoint, stripComments, type Endpoint } from "./config-check";
 import { notify } from "./notify";
 
 /**
- * A local Ollama's fixed window, when the server states it. Ollama keeps only the end of a request longer than its window and answers
+ * A local Ollama's window, when the server states a fixed one. Ollama keeps only the end of a request longer than its window and answers
  * with HTTP 200, so a models.json window above it silently drops earlier messages. This is the one owner of that limit: planning, Pi's
  * reply clamp, the cap field, the footer and /tuck read one snapshot per run. With nothing verified every request is unchanged.
  * Evidence is a whitelist. Definitive: a 2xx root that says exactly "Ollama is running", then a parsed `/api/show` for the exact request
- * model that states a positive `serving_context_length` (verified), a 0 or, in a real model description, no such field (Ollama, limit
- * unknown) or a remote model; or a 2xx
- * root with any other text (not Ollama). Everything else (errors, timeouts, other statuses, redirects, unreadable or unparsed bodies,
- * a body without the field) proves nothing. After a verified window that keeps it, shown stale; before one it is a warning.
+ * model, with no `error` field, that states a positive `serving_context_length` (verified), a 0 (Ollama, limit unknown), no such
+ * field in a body shaped like a real model description (Ollama, limit unknown) or a remote model; or a 2xx root with any other text
+ * (not Ollama). Everything else (errors, timeouts, other statuses, redirects, unreadable or unparsed bodies, an error field, a body
+ * missing the field that does not describe a model) proves nothing. After a verified window that keeps it, shown stale; before one it is a warning.
  * Only openai-completions providers defined in models.json are asked. Nothing persists across sessions.
  * The owner reads Pi's raw model and config, never its own projection; the projection applies only where a consumer reads the model.
  */
@@ -54,6 +54,8 @@ export async function ollamaShow(endpoint: Endpoint, fetchImpl: Fetch, signal?: 
     const body = JSON.parse(await response.text()) as unknown;
     if (!body || typeof body !== "object" || Array.isArray(body)) return proves("/api/show body");
     const show = body as Record<string, unknown>;
+    // An error answer proves nothing, whatever else it carries.
+    if (show.error !== undefined) return proves("/api/show error");
     // A remote model is named by a non-blank string. Ollama omits the fields when empty, so only an absent field is no claim; anything
     // else (null, blank, whitespace, not a string) is malformed.
     const remote = [show.remote_host, show.remote_model].filter(v => v !== undefined);

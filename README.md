@@ -39,7 +39,7 @@ Needs Pi 1.2.0 or later and Node.js 22.19.0 or later, on macOS, Linux or Windows
 - The footer's cost indication is off by default; set `"showCost": true` in `pi-tuck.json` to turn it on.
 - A bash command that is still running after 15 minutes moves to the background, so one slow command cannot hold the session. The agent gets the output so far and a log path, and a message when the job ends. Set `"softJobs": false` in `pi-tuck.json` to keep Pi's own bash. macOS and Linux only; Windows keeps Pi's own bash.
 - When Pi's `models.json` disagrees with what your server reports (context window, thinking levels), pi-tuck asks once whether to update it. Set `"modelCheck": false` in `pi-tuck.json` to never be asked.
-- With a local Ollama 0.40.20 or newer and a fixed context size, pi-tuck reads the context window the server really serves and plans for it instead of a larger `contextWindow` in `models.json`. With automatic sizing or an older Ollama, it tells you the limit is unknown and how to set it.
+- With a local Ollama 0.40.20 or newer and a fixed context size, pi-tuck reads the context limit the server reports and plans against it when it is smaller than `contextWindow` in `models.json`; the size of each request is still estimated. With automatic sizing or an older Ollama, it tells you the limit is unknown and how to set it.
 - `/tuck-incident next` records the next cut for a bug report.
 
 To pin a release, add its version: `pi install npm:pi-tuck@<version>` (see [Releases](https://github.com/galyavin/pi-tuck/releases)). To uninstall, run `pi remove npm:pi-tuck`. To turn it off without uninstalling, set `"compaction": { "enabled": false }` in Pi's settings.
