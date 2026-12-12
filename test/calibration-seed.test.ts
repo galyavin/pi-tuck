@@ -303,8 +303,9 @@ test('a malformed window falls back to the factor, an out-of-range entry is clam
  expect(seedWindow(sessionWith([stampWindow(Array<number>(K).fill(1.3), KEY, 1.19)]).manager.getBranch(), KEY)).toEqual(Array<number>(K).fill(1.3));
  expect(seedWindow(sessionWith([stampWindow([1.3], KEY, 1.19)]).manager.getBranch(), KEY)).toEqual([1.3]);
  // Entries are clamped to [0, ceiling]; the factor is still at least 1.
+ // A call with no bound keeps the seed ceiling; the compactor itself passes the model window (D8).
  expect(seedWindow(sessionWith([stampWindow([9, -2, 1.2, 1.5, Number.MAX_VALUE])]).manager.getBranch(), KEY)).toEqual([1.5, 0, 1.2, 1.5, 1.5]);
- await expectFactor(1.5, sessionOf([stampWindow([9, 1.1])]), 'an entry over the ceiling');
+ await expectFactor(9, sessionOf([stampWindow([9, 1.1])]), 'an entry over the old ceiling is a ratio a live pair could have earned');
  await expectFactor(1, sessionOf([stampWindow([-2, 0.5])]), 'entries below zero or one');
  // A malformed window beside a malformed factor gives 1; the window of another identity is never read.
  expect(seedWindow(sessionWith([stampWindow('bad', KEY, 'bad')]).manager.getBranch(), KEY)).toEqual([1]);
@@ -433,7 +434,7 @@ test('equivalence: a seeded Resume plans its next cut exactly as the continuous 
  for (const cut of [a.cuts[0]!, a.cuts[1]!, b.cuts[0]!, b.cuts[1]!]) expect(cut.receipt.calibrationWindow, probe).toEqual([1, learned]);
 });
 
-test('a Resume after a latch caused by an anomalous in-process factor is executable again: the seed is capped at the ceiling and the room fits the mandatory input', async () => {
+test('D8: a Resume after a latch caused by an anomalous in-process factor decides as the live run did: the earned ratio is restored, not capped at the ceiling', async () => {
  // A reply reports nine times the estimate (the ordinary ratchet has no upper bound). The next cut is planned at 9 and records it. The host input then
  // grows to 25,000 tokens, about 42,000 mandatory with the system part (the order of a host's own): at 9 they no longer fit the room, so the next request
  // is refused and the failure latches.
@@ -450,12 +451,12 @@ test('a Resume after a latch caused by an anomalous in-process factor is executa
   expect(h.faults.join(' ')).toContain(CAPACITY);
   expect(h.state.aborts).toBe(1);
   const refused = h.state.requests;
-  // The Resume: the factor is seeded from the receipt, which recorded 9, at the ceiling.
+  // The Resume: the factor is seeded from the receipt, which recorded 9, bounded by the model window as a live pair is (D8). Before D8 it was
+  // capped at 1.5 here, so a restart changed the decision a live run had made; now the same request is refused again until a cut or a model switch.
   await h.session.reload();
   const faults = h.faults.length;
   await h.session.prompt('Fourth request');
-  expect(h.faults.slice(faults), JSON.stringify(h.faults)).toEqual([]);
-  expect(h.state.requests).toBe(refused + 1);
-  expect(h.session.messages.findLast(m => m.role === 'assistant')).toMatchObject({ stopReason: 'stop' });
+  expect(h.faults.slice(faults).join(' ')).toContain(CAPACITY);
+  expect(h.state.requests).toBe(refused);
  } finally { await h.cleanup(); }
 });

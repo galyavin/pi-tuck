@@ -176,7 +176,8 @@ function modelsPath(): string {
     } catch { return "~/.pi/agent/models.json"; }
 }
 export const INCIDENT_HINT = "\npi-tuck: something went wrong - run /tuck-incident next to record it for a bug report.";
-/** The most a seed or an overflow raise may set the calibration factor to. A paired reply's own ratio is not bounded by it. */
+/** The most the legacy single factor or an overflow bound may set the calibration factor to. A paired reply's own ratio, live or restored from
+ * a receipt, is bounded only by the model window (see `Calibration.bound`). */
 export const CALIBRATION_CEILING = 1.5;
 /** How many recent paired replies (and overflow bounds, and the seed while it is among them) the calibration factor is the maximum of. */
 export const CALIBRATION_WINDOW = 32;
@@ -191,9 +192,10 @@ const savedProgressServer = (branch: readonly SessionEntry[], server: ProgressSe
 });
 /** Read the newest applicable calibration receipt on the branch for `key` ([provider, api, id]). A custom
  * observation for another identity is skipped. A compaction receipt for another or missing identity resets
- * the seed to [1]. A matching receipt supplies its recent ratios clamped to [0, CALIBRATION_CEILING],
- * or its legacy factor clamped to [1, CALIBRATION_CEILING]. Without a usable seed, start at [1]. */
-export function seedWindow(branch: readonly SessionEntry[], key: string): number[] {
+ * the seed to [1]. A matching receipt supplies its recent ratios clamped to [0, bound], where `bound` is the
+ * largest ratio a live pair may already have earned (the model window; default CALIBRATION_CEILING for a caller with no window),
+ * or its legacy factor clamped to [1, CALIBRATION_CEILING]. Without a usable seed, start at [1]. Every internal caller passes the bound. */
+export function seedWindow(branch: readonly SessionEntry[], key: string, bound: number = CALIBRATION_CEILING): number[] {
     for (let i = branch.length; i--;) {
         const entry = branch[i]!;
         const receipt = entry.type === "custom" && entry.customType === CALIBRATION_RECEIPT ? { settings: entry.data as Partial<Receipt["settings"]> | undefined }
@@ -205,7 +207,7 @@ export function seedWindow(branch: readonly SessionEntry[], key: string): number
             return [1];
         }
         if (Array.isArray(stored) && stored.length >= 1 && stored.length <= CALIBRATION_WINDOW && stored.every(n => typeof n === "number" && Number.isFinite(n)))
-            return stored.map(n => Math.min(Math.max(n, 0), CALIBRATION_CEILING));
+            return stored.map(n => Math.min(Math.max(n, 0), bound));
         if (typeof calibrationFactor === "number" && Number.isFinite(calibrationFactor)) return [Math.min(Math.max(calibrationFactor, 1), CALIBRATION_CEILING)];
         return [1];
     }
@@ -221,6 +223,9 @@ class Calibration {
     lastCeiling: number | null = null;
     estimatedTokens = 0;
     private seededIdentity = '';
+    /** The largest ratio a receipt may restore: the model window, which is what live learning allows (a pair's input is at most the window,
+     * so its ratio is too). Never below the ceiling. */
+    private bound(ctx: ExtensionContext) { const w = ctx.model?.contextWindow; return typeof w === "number" && Number.isFinite(w) && w > CALIBRATION_CEILING ? w : CALIBRATION_CEILING; }
     static key(ctx: ExtensionContext) { return ctx.model ? JSON.stringify([ctx.model.provider, ctx.model.api, ctx.model.id]) : ''; }
     select(ctx: ExtensionContext) { this.identity = Calibration.key(ctx); }
     needsSeed() { return this.seededIdentity !== this.identity; }
@@ -236,13 +241,14 @@ class Calibration {
         this.seededIdentity = this.identity;
         if (reason === 'tree' && !this.identity) return;
         const branch = ctx.sessionManager.getBranch();
-        this.ratios = seedWindow(branch, this.identity);
+        this.ratios = seedWindow(branch, this.identity, this.bound(ctx));
         this.factor = Math.max(1, ...this.ratios);
     }
     learn(value: number, ctx: ExtensionContext, append: (kind: string, data: unknown) => void) {
         this.ratios.push(value); if (this.ratios.length > CALIBRATION_WINDOW) this.ratios.shift(); this.factor = Math.max(1, ...this.ratios);
-        // D7: compare what a cold instance would seed, including the existing clamps.
-        if (!isDeepStrictEqual(seedWindow(ctx.sessionManager.getBranch(), this.identity), this.ratios.map(n => Math.min(Math.max(n, 0), CALIBRATION_CEILING))))
+        // D7: compare what a cold instance would seed, including the clamps (the same bound as on restore).
+        const bound = this.bound(ctx);
+        if (!isDeepStrictEqual(seedWindow(ctx.sessionManager.getBranch(), this.identity, bound), this.ratios.map(n => Math.min(Math.max(n, 0), bound))))
             append(CALIBRATION_RECEIPT, { calibrationIdentity: this.identity, calibrationWindow: [...this.ratios] });
     }
 }
@@ -380,7 +386,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (run) run.rejectedBudget = undefined;
     });
     const contextWindow = (ctx: ExtensionContext) => ctx.model?.contextWindow ?? 0;
-    // The factor is max(1, the last CALIBRATION_WINDOW paired ratios, overflow bounds and seed): it rises at once and a stale high ratio ages out.
+    // The factor is max(1, the last CALIBRATION_WINDOW paired ratios, overflow bounds and seed): it rises at once and a stale high ratio ages out. A restart restores the same ratios, bounded by the model window as a live pair is; only the legacy single factor and overflow bounds stay at CALIBRATION_CEILING.
     const learn = (value: number, ctx: ExtensionContext) => calibration.learn(value, ctx, (kind, data) => pi.appendEntry(kind, data));
     const corrected = (tokens: number, ctx: ExtensionContext) => { identityFor(ctx); return Math.ceil(tokens * calibration.factor); };
     const observeBudget = (rawTokens: number, ctx: ExtensionContext) => {
