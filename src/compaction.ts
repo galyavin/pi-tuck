@@ -1515,20 +1515,18 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // The summary message's timestamp is when its entry was made (planned, then installed); it is not part of the request.
     const untimed = (messages: ReturnType<typeof convertToLlm>) => messages.map(({ timestamp: _, ...message }) => message);
     const coldPublish = (candidate: ColdCandidate, plan: ColdPlan) => {
-        const { ctx } = candidate, tools = pi.getActiveTools(), proposal = proposalId;
+        const { ctx } = candidate, recall = pi.getActiveTools().includes("tuck_recall"), proposal = proposalId;
         let installed: Messages;
         try {
             installed = plan.install();
             if (!isDeepStrictEqual(untimed(convertToLlm(installed)), untimed(plan.sent))) throw new Error("the installed cut is not the request that was sent");
         } catch (error) {
-            // fail() clears the run (its clips included) and ends it. The history tools commit staged are put back here, so nothing of the
-            // cut stays active until the next run stages its own.
+            // Put back only what pi-tuck owns, the recall tool as it was before the install, so nothing of the cut stays active; any other
+            // tool change (the host's, during the failure report) stays as made. Then fail() clears the run (its clips included) and ends
+            // it; it reports the failure even when this cleanup throws.
             proposalId = proposal;
             const fault = new Error(`cold-cache cut not installed: ${error instanceof Error ? error.message : String(error)}`);
-            try { fail(fault, ctx); } finally {
-                const now = pi.getActiveTools();
-                if (now.length !== tools.length || now.some((name, i) => name !== tools[i])) pi.setActiveTools(tools);
-            }
+            try { applyHistoryTools(pi, recall); } finally { fail(fault, ctx); }
             throw fault;
         }
         calibration.estimatedTokens = corrected(plan.cutTokens, ctx);

@@ -938,3 +938,52 @@ test('review: a stream that throws after the cut was chosen removes the deadline
 		expect(getEventListeners(ctl.signal, 'abort')).toHaveLength(0);
 	} finally { vi.useRealTimers(); }
 });
+
+// stefan's rollback probe of 8dcf6a1 (notes/evidence-2026-12-12/state-machines/stress/handoff-extra.test.ts), ported: a failed install
+// puts back only the recall tool's state from before the install; a host change made during the failure report stays as made.
+const editUser: Step = async (m, c, o) => {
+	const edited = c.messages.findLast((x: any) => x.role === 'user');
+	if (typeof edited.content === 'string') edited.content += ' EDITED'; else edited.content.find((b: any) => b.type === 'text').text += ' EDITED';
+	await answer(m, c, o);
+};
+test.each([false, true])('rollback: a failed install restores only the recall tool; a host that removes bash while the failure is reported keeps it removed (%s)', async changed => {
+	let before: string[] = [], after: string[] = [], during: string[] = [];
+	const h = await session({ liveTools: true, onFailure: () => {
+		const ext = h.extension();
+		during = ext.getActiveTools();
+		if (changed) ext.setActiveTools(ext.getActiveTools().filter((t: string) => t !== 'bash'));
+	} });
+	try {
+		const ext = h.extension();
+		const p = provider(h, { 2: async (m, c, o) => {
+			ext.setActiveTools(ext.getActiveTools().filter((t: string) => t !== 'tuck_recall'));
+			before = ext.getActiveTools(); await ask()(m, c, o);
+		}, 3: async (m, c, o) => { await editUser(m, c, o); after = ext.getActiveTools(); } });
+		wrap(h, p.native);
+		const r = await h.run();
+		expect(r.faults.join(' ')).toContain('cold-cache cut not installed');
+		expect(before).toContain('bash');
+		expect(before).not.toContain('tuck_recall');
+		expect(during, 'the recall tool is back before the failure is reported').toEqual(before);
+		expect(after).toEqual(before.filter(t => !changed || t !== 'bash'));
+	} finally { await h.cleanup(); }
+});
+
+test('rollback: a cleanup that throws still reports the failed install, fails the run and saves nothing', async () => {
+	const h = await session({ liveTools: true });
+	try {
+		const ext = h.extension(), set = ext.setActiveTools.bind(ext);
+		let broken = false;
+		let thrown = 0;
+		// The install's commit stages the recall tool; only the cleanup that takes it off again throws.
+		ext.setActiveTools = (names: string[]) => { if (broken && !names.includes('tuck_recall')) { thrown++; throw new Error('tool registry unavailable'); } set(names); };
+		const p = provider(h, { 2: async (m, c, o) => { set(ext.getActiveTools().filter((t: string) => t !== 'tuck_recall')); await ask()(m, c, o); },
+			3: async (m, c, o) => { broken = true; try { await editUser(m, c, o); } finally { broken = false; } } });
+		const { accepted } = wrap(h, p.native);
+		const r = await h.run();
+		expect(thrown, 'the cleanup threw').toBe(1);
+		expect(accepted).toEqual([false]);
+		expect(r.faults.join(' ')).toContain('cold-cache cut not installed');
+		expect([r.last?.stopReason, r.aborts, persisted(h).filter(isCold).length]).toEqual(['aborted', 1, 0]);
+	} finally { await h.cleanup(); }
+});
