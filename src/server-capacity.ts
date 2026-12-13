@@ -15,7 +15,7 @@ import { notify } from "./notify";
  * (not Ollama). Everything else (errors, timeouts, other statuses, redirects, unreadable or unparsed bodies, an error field, a body
  * missing the field that does not describe a model) proves nothing. After a verified window that keeps it (stale); before one it is the
  * same as no candidate: an unidentified server is not reported, since the user has nothing to act on. The UI speaks only on positive,
- * actionable evidence: one warning when Ollama confirms it has no fixed limit. Nothing goes in the footer.
+ * actionable evidence: one warning when a confirmed Ollama model reports no limit. Nothing goes in the footer.
  * Only openai-completions providers defined in models.json are asked. Nothing persists across sessions.
  * The owner reads Pi's raw model and config, never its own projection; the projection applies only where a consumer reads the model.
  */
@@ -28,7 +28,7 @@ type Model = NonNullable<ExtensionContext["model"]>;
 /** A definitive answer. Anything else throws. */
 export type Evidence =
     | { kind: "verified"; limit: number }
-    /** Confirmed local Ollama that states 0: no fixed limit known. */
+    /** Confirmed local Ollama with a zero or omitted limit. */
     | { kind: "unknown" }
     /** Confirmed Ollama serving a remote model. */
     | { kind: "remote" }
@@ -62,8 +62,7 @@ export async function ollamaShow(endpoint: Endpoint, fetchImpl: Fetch, signal?: 
     if (remote.some(v => typeof v !== "string" || !v.trim())) return proves("remote fields");
     if (remote.length) return { kind: "remote" };
     const limit = show.serving_context_length;
-    // Ollama omits the field when it states no fixed limit (a 0, automatic sizing, or a server from before the field). Omission counts
-    // only in a real model description; an empty, error or unrelated object proves nothing.
+    // A zero or absent limit does not explain why the limit is unknown. Accept omission only in a model description.
     if (limit === 0 || limit === undefined && describesModel(show)) return { kind: "unknown" };
     if (Number.isSafeInteger(limit) && (limit as number) > 0) return { kind: "verified", limit: limit as number };
     return proves("serving_context_length");
@@ -122,7 +121,7 @@ interface Known { key: string; endpoint: Endpoint; last?: Evidence; failures: nu
 /** One run's frozen view; consumers on another generation, model or base get nothing. `base` is Pi's raw model base, which planning
  * reads; `wire` is the resolved endpoint base the verification came from, which the provider receives once Pi applies the auth's base. */
 interface Snapshot { generation: number; ref: string; api: string; base: string | undefined; wire: string; declared: number; server: number; limit: number; lowered: boolean; stale: boolean }
-/** The state for the current model: a verified window (current or stale), confirmed Ollama with no fixed limit, or nothing known. */
+/** The state for the current model: a verified window (current or stale), confirmed Ollama with no reported limit, or nothing known. */
 type Condition = "verified" | "stale" | "unknown" | "none";
 
 export class ServerCapacity {
@@ -154,7 +153,7 @@ export class ServerCapacity {
         let generation = this.generation;
         const endpoint = await this.bounded(customEndpoint(ctx, this.deps.agentDir).catch(() => undefined), deadline);
         if (generation !== this.generation) return;
-        // No endpoint (a failed or slow registry, a changed file): no identity, so no verification is borrowed; the user is told.
+        // Without an endpoint we cannot identify the server or reuse a verified limit.
         if (!endpoint || endpoint === TIMED_OUT) { this.forget(); this.show(ctx, { key: config, condition: "none", model }); return; }
         const key = `${config}|${endpoint.key}`;
         if (key !== this.record?.key) { this.forget(); this.record = { key, endpoint, failures: 0, retryAt: 0, confirmedRun: -1 }; }
@@ -257,7 +256,7 @@ export class ServerCapacity {
             (s.stale ? ` The last check did not answer: verification is stale, the last verified window holds.` : "");
         const shown = this.shown;
         if (!model || !shown || shown.ref !== `${model.provider}/${model.id}` || shown.declared !== model.contextWindow) return undefined;
-        if (shown.condition === "unknown") return `Server window: Ollama did not state a fixed limit. Planning uses models.json's ${n(shown.declared)}.`;
+        if (shown.condition === "unknown") return `Server window: Ollama did not report the context limit for ${model.id}. Pi plans for ${n(shown.declared)} tokens from models.json.`;
         return undefined;
     }
 
@@ -291,7 +290,7 @@ export class ServerCapacity {
         this.shown = next && { key: next.key, condition: next.condition, ref: `${next.model.provider}/${next.model.id}`, declared: next.model.contextWindow };
         if (!ctx || next?.condition !== "unknown" || before?.key === next.key && before.condition === next.condition) return;
         const { model } = next;
-        const text = `pi-tuck: Ollama sets ${model.id}'s context size automatically, so long sessions may lose early messages; set OLLAMA_CONTEXT_LENGTH or num_ctx (${OLLAMA_CONTEXT_DOCS}).`;
+        const text = `pi-tuck: Ollama did not report the context limit for ${model.id}. Long sessions may lose early messages. Set OLLAMA_CONTEXT_LENGTH or num_ctx (${OLLAMA_CONTEXT_DOCS}).`;
         notify(ctx, text, "warning");
         this.deps.appendEntry?.(SERVER_WINDOW_ENTRY, { model: `${model.provider}/${model.id}`, text });
     }

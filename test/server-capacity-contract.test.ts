@@ -10,7 +10,7 @@ import { coldCutStream } from '../src/cold-cut';
 const AUTO = JSON.parse(readFileSync(new URL('./fixtures/ollama-show-auto-0.40.22.json', import.meta.url), 'utf8')) as Record<string, unknown>;
 
 // The P3.3 contract (stefan 16:21Z, adopted by the CEO 2026-12-12): one snapshot per run; a verified window is kept, visibly stale, until
-// newer definitive evidence; only confirmed automatic sizing (unknown) is warned, once per stretch, and the footer is never touched; requests are byte-identical without a verified window.
+// newer definitive evidence; only confirmed Ollama with no reported limit (unknown) is warned, once per stretch, and the footer is never touched; requests are byte-identical without a verified window.
 
 const A = 'http://a.test:11434/v1', B = 'http://b.test:11434/v1', C = 'http://c.test:11434/v1';
 const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };

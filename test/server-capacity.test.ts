@@ -119,9 +119,9 @@ test.each([['an explicit 0', { serving_context_length: 0 }], ['no field (older O
     for (let run = 0; run < 30; run++) await capacity.prepare(ctx);
     expect(calls).toHaveLength(60); // the check never stops while the limit is unknown: root and show, every run
     expect(statuses.size).toBe(0); // the footer is never touched
-    expect(notices).toEqual([`pi-tuck: Ollama sets qwen's context size automatically, so long sessions may lose early messages; set OLLAMA_CONTEXT_LENGTH or num_ctx (${OLLAMA_CONTEXT_DOCS}).`]);
+    expect(notices).toEqual([`pi-tuck: Ollama did not report the context limit for qwen. Long sessions may lose early messages. Set OLLAMA_CONTEXT_LENGTH or num_ctx (${OLLAMA_CONTEXT_DOCS}).`]);
     expect(entries).toEqual([{ type: SERVER_WINDOW_ENTRY, data: { model: 'ollama/qwen', text: notices[0] } }]);
-    expect(capacity.describe(ctx.model)).toContain('did not state a fixed limit');
+    expect(capacity.describe(ctx.model)).toBe('Server window: Ollama did not report the context limit for qwen. Pi plans for 131,072 tokens from models.json.');
     capacity.resetSession(ctx); // a new stretch: the check runs again, the notice comes again
     expect(statuses.size).toBe(0);
     await capacity.prepare(ctx);
@@ -136,7 +136,7 @@ test('a real automatic-sizing show (Ollama 0.40.22): unknown when fresh and afte
     const { ctx, notices, statuses } = context();
     const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.size]; };
     expect(await at()).toEqual([131_072, 0]); // fresh, automatic sizing
-    expect(notices.at(-1)).toContain('context size automatically');
+    expect(notices.at(-1)).toContain('Ollama did not report the context limit for qwen.');
     answer = { ...AUTO, serving_context_length: 8192 }; // the user sets a fixed size; no restart
     expect(await at()).toEqual([8192, 0]);
     answer = AUTO; // back to automatic sizing: a verified limit no longer holds
@@ -241,7 +241,7 @@ test('8192, then a timeout, then 4096, then unknown; a failed read is stale, nev
     answer = { json: AUTO }; // automatic sizing omits the field: the unknown path, with its warning
     expect(await at()).toEqual([131_072, 0]);
     expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
-    expect(notices.at(-1)).toContain('context size automatically');
+    expect(notices.at(-1)).toContain('Ollama did not report the context limit for qwen.');
     answer = 'network'; // unknown keeps probing; a failed probe leaves it unknown, never stale
     expect(await at()).toEqual([131_072, 0]);
     expect(notices.join('\n')).not.toContain('did not complete');
@@ -386,7 +386,7 @@ test('the footer is never touched: across verified, stale, unknown, a failed che
     const owner = new ServerCapacity({ agentDir: agentDir(), fetch: first.fetchImpl, waitMs: 30 });
     const a = spied();
     for (const next of ['ok', 'down', 'ok', 'auto', 'ok'] as const) { answer = next; await owner.prepare(a.ctx); }
-    expect(a.notices).toHaveLength(1); // only the automatic-sizing warning
+    expect(a.notices).toHaveLength(1); // only the missing-limit warning
     // a failed check, a non-Ollama server, a non-2xx root
     for (const [root, show] of [['network', OLLAMA], [{ text: 'llama.cpp' }, { json: {} }], [{ status: 404, json: { error: 'not found' } }, { json: { serving_context_length: 8192 } }]] as [Reply, Reply][]) {
         const other = new ServerCapacity({ agentDir: agentDir(), fetch: server(root, show).fetchImpl, waitMs: 30 });
@@ -427,7 +427,7 @@ const twoModels = () => {
     return { providers, fetchImpl };
 };
 
-test('model switches: resetModel and resetSession leave no status and no stale notice; a switch to confirmed automatic sizing warns once', async () => {
+test('model switches: resetModel and resetSession leave no status and no stale notice; a switch to Ollama with no reported limit warns once', async () => {
     const { providers, fetchImpl } = twoModels();
     const entries: unknown[] = [];
     const capacity = new ServerCapacity({ agentDir: agentDir(providers), fetch: fetchImpl, appendEntry: (type, data) => entries.push({ type, data }) });
@@ -441,7 +441,7 @@ test('model switches: resetModel and resetSession leave no status and no stale n
     expect([capacity.describe(fixed.ctx.model), fixed.notices, statuses.size]).toEqual([undefined, [], 0]);
     for (let run = 0; run < 4; run++) await capacity.prepare(auto.ctx);
     expect(auto.notices).toHaveLength(1);
-    expect(auto.notices[0]).toContain("auto's context size automatically");
+    expect(auto.notices[0]).toContain('Ollama did not report the context limit for auto.');
     expect(entries).toHaveLength(1);
     capacity.resetSession(auto.ctx); // a session switch clears the record and warns nothing by itself
     expect([capacity.describe(auto.ctx.model), auto.notices.length, entries.length, statuses.size]).toEqual([undefined, 1, 1, 0]);
