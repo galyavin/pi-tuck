@@ -1,5 +1,7 @@
 # Aged-session re-test: native Pi 1.4.0 vs pi-tuck 1.16.1 (97 paired tasks)
 
+> **Comparison withdrawn · 2026-12-13 UTC.** The synthetic history contained future timestamps. After the first compaction, native Pi reused an earlier token count and reduced the space available for replies. We reconstructed all 67 native replies that hit the length limit across 44 tasks. In every case the calculated limit matched the recorded reply length, including 22 replies of one token. Correcting only the timestamps in those same histories restored the full 32,768-token limit in all 67 cases. We cannot tell whether the error raised or lowered cost or how it affected the number of tasks solved. The original verdict below remains on record. A new run with corrected timestamps is needed to compare the two systems.
+
 Date of readout: 2026-12-06. Arm A is native Pi 1.4.0 and arm L is pi-tuck 1.16.1 (`ac19eef`, build `8d9341d8`). Both arms ran the same tasks with the same synthetic history on the same local model server. The plan is [`PREREG-AGED-STUDIO-2.md`](PREREG-AGED-STUDIO-2.md), registered before the first pair.
 
 ## Verdict

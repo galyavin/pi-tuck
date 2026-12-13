@@ -1,5 +1,7 @@
 # Results: pi-tuck against Pi's compaction in sessions that start near a full 272k window, hosted Nemotron (aged2)
 
+> **Comparison withdrawn · 2026-12-13 UTC.** Future timestamps in the synthetic history caused native Pi to reuse an outdated token count after compaction. We reconstructed the limits for all 48 native replies that hit the length limit across 44 tasks. Each limit matched the recorded reply length, including 22 replies of one token. Correcting only the timestamps restored the full 16,384-token limit in all 48 cases. We did not establish why 22 pi-tuck replies hit their limits. The effect on tokens per solved task and the number of tasks solved is unknown. The original verdict remains on record. A new run with corrected timestamps is needed to compare the two systems.
+
 The plan was registered on 2026-11-26 and changed to the design below on 2026-11-27, before any result of this design existed. The registered readout ran once, on 2026-12-01, at 97 graded pairs. **Verdict: five of the six registered bars met. The instruction-kept bar was missed** (lower bound −7.2 against a bar of −5). pi-tuck solved more tasks than Pi's compaction, at 0.57 of its tokens per solved task.
 
 ## Setup

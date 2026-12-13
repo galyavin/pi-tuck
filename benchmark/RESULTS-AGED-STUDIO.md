@@ -1,5 +1,7 @@
 # Aged-session study: native Pi 1.4.0 vs pi-tuck 1.12.1 (97 paired tasks)
 
+> **Comparison withdrawn · 2026-12-13 UTC.** Future timestamps in the synthetic history caused native Pi to reuse an outdated token count after compaction. We reconstructed the limits for all 57 native replies that hit the length limit across 41 tasks. Each limit matched the recorded reply length, including 21 replies of one token. Correcting only the timestamps restored the full 32,768-token limit in all 57 cases. We cannot tell how the error affected cost or tasks solved. The original verdict remains on record. A new run with corrected timestamps is needed to compare the two systems.
+
 Date of readout: 2026-12-04. Arm A = native Pi 1.4.0. Arm L = pi-tuck 1.12.1. Same tasks, same synthetic history, same model server.
 
 ## Verdict
