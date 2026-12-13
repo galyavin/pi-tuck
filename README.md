@@ -14,10 +14,11 @@ Each result names the pi-tuck version it measured. Plans and full results are in
 
 The median cut took 0.081 s. Pi's compaction took 235 s with a local model writing the summary, and 53 s with GPT-6.1 Terra (pi-tuck 1.0.1, 128k window). Every version since still cuts without a model call. [Results](benchmark/RESULTS-MAIN.md)
 
-### Agents solve as many tasks or more
+### Tasks solved in a 32k window
 
-- **SWE-bench Pro, 300 tasks, hosted Nemotron:** 207 solved against 191 with Pi's compaction, ahead with 95% confidence (pi-tuck 1.2.0). [Results](benchmark/RESULTS-PRO-NIM.md)
-- **32k window, 150 tasks:** 120 solved against 94, ahead with 95% confidence (pi-tuck 1.0.5). [Results](benchmark/RESULTS-32K-ACCEPT.md)
+On 300 SWE-bench Pro tasks with hosted Nemotron, pi-tuck 1.2.0 solved 207 and Pi 1.4.0 with its own compaction solved 191. Both used a 32,768-token window. Replies hit the length limit on 6 tasks with pi-tuck and 97 with Pi. We don't know how the scores would change with more reply room. [Results](benchmark/RESULTS-PRO-NIM.md)
+
+The earlier 150-task study missed its acceptance target. Its session logs are unavailable, so we cannot recheck reply limits. [Results](benchmark/RESULTS-32K-ACCEPT.md)
 
 ### Built for long sessions
 
