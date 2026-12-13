@@ -340,7 +340,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         ctx.ui.notify(JSON.stringify(recorder.status()), "info");
     } });
     pi.on("session_compact", (_event, ctx) => observe(ctx));
-    pi.on("session_shutdown", () => { recorder.stop("session-shutdown"); });
+    // The session ends here: no cold-cut attempt, mark or sample of it reaches a later one. A cut already pending stays with the run, whose
+    // settle still reconciles it with storage.
+    pi.on("session_shutdown", () => { recorder.stop("session-shutdown"); retireCold(); });
     pi.registerCommand("tuck", { description: "pi-tuck's state in this session: version, cuts, cut point, search", handler: async (_args, ctx) => {
         ctx.ui.notify(statusText({ version: LOADED_VERSION, active: active(), compaction: stateFor(ctx), branch: ctx.sessionManager.getBranch(), cutAt: options.cutAt, cacheSensitive: preservePrefix(ctx), pending: view(ctx).pending, cutPoint: cutPoint(ctx), trigger: activeTrigger(ctx), hitShare: hitShare(ctx.sessionManager.getBranch()), coldCut: lastCutWasCold(ctx.sessionManager.getBranch()), serverWindow: capacity?.describe(ctx.model) }), "info");
     } });
@@ -855,7 +857,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 		}
 	});
 	pi.on("session_before_tree", (event, ctx) => !standDown(ctx) && event.preparation.userWantsSummary ? { cancel: true } : undefined);
-    pi.on("session_start", (_event, ctx) => { capacity?.resetSession(ctx); resetRun(true); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
+    pi.on("session_start", (_event, ctx) => { capacity?.resetSession(ctx); resetRun(true); retireCold(); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
     const historyToolsEnabled = (ctx: ExtensionContext) => stateFor(ctx).kind === "active" && view(ctx).hasTuckCut;
     const syncHistoryTools = (ctx: ExtensionContext) => { if (active()) applyHistoryTools(pi, historyToolsEnabled(ctx)); };
     pi.on("session_start", (_event, ctx) => syncHistoryTools(ctx));
@@ -1438,6 +1440,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // A model whose server sent a progress report: recorded once on the branch at the next message end, so a resumed branch arms its
     // first request (the likeliest cold one) instead of waiting for the mark.
     let coldReport: ProgressServer | undefined;
+    // Ends every cold-cut attempt in flight (its generation), the candidate not yet armed, the server mark not yet recorded and the sample.
+    function retireCold() { coldCandidate = undefined; coldGeneration++; coldReport = undefined; calibration.pending = undefined; }
     const coldEligible = (ctx: ExtensionContext) => {
         if (options.cutAt !== undefined || options.requestReserve || !ctx.model || ctx.model.api !== "openai-completions") return false;
         if (run?.phase !== "admitted" || view(ctx).pending || !settingsFor().getCompactionSettings(ctx.model).enabled) return false;

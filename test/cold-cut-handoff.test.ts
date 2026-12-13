@@ -2,6 +2,7 @@
 // the cut request's own 2xx answer. Ports of the review's 19 cases, then one test per rule. `any` stands for Pi's wide stream types in the
 // scripted providers.
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { getEventListeners } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -388,6 +389,10 @@ test.each([
 	['adds an unknown field (the same on every request)', (p: any) => ({ ...p, temperature_floor: 1 })],
 	['rewrites the messages', (p: any) => ({ ...p, messages: [...p.messages, { role: 'user', content: 'more' }] })],
 	['rewrites the effort inside the template beyond the effort', (p: any) => ({ ...p, chat_template_kwargs: { ...p.chat_template_kwargs, enable_thinking: false } })],
+	['turns streaming off', (p: any) => ({ ...p, stream: false })],
+	['adds a continuation flag', (p: any) => ({ ...p, continue_final_message: true })],
+	['adds the progress field itself', (p: any) => ({ ...p, return_progress: true })],
+	['rewrites the messages and adds the progress field', (p: any) => ({ ...p, messages: [{ role: 'user', content: 'new' }], return_progress: true })],
 ] as [string, (p: any) => any][])('deltas: a hook that %s: the request goes out as the hook made it, without the field, its sample void', async (_, hook) => {
 	const r = await drive(cutOps('payload', 'ok', 'cold'), { hook, body: { model: 'm', stream: true, messages: [], max_completion_tokens: 16384, chat_template_kwargs: { reasoning_effort: 'high' } } });
 	expect(r.sent[0]).toEqual(hook({ model: 'm', stream: true, messages: [], max_completion_tokens: 16384, chat_template_kwargs: { reasoning_effort: 'high' } }));
@@ -821,4 +826,115 @@ test('commit: a cold cut whose save fails stops the run as a commit failure; not
 		expect(h.state.requests - requests, 'no request reaches the server after a commit failure').toBe(0);
 		expect(h.faults.slice(faults).join(' | ')).toContain('boundary cut was not saved in the session file');
 	} finally { await h.cleanup(); }
+});
+
+// ---- stefan's review probes of 83df237 (notes/evidence-2026-12-12/state-machines/stress/handoff-review.test.ts), ported.
+
+const quit = (h: any) => () => h.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+test.each(['control', 'shutdown during drain', 'shutdown before headers'])('review: session_shutdown alone (%s): nothing is sent or published after it', async mode => {
+	const h = await session();
+	try {
+		const stop = quit(h);
+		const p = provider(h, { 2: async (m, c, o) => { await ask()(m, c, o); if (mode === 'shutdown during drain') await stop(); },
+			3: async (m, _c, o) => { await o.onPayload({ stream: true }, m); if (mode === 'shutdown before headers') await stop(); await o.onResponse({ status: 200, headers: {} }, m); } });
+		const { accepted } = wrap(h, p.native);
+		await h.run();
+		expect([p.contexts.length, accepted.filter(Boolean).length, persisted(h).filter(isCold).length])
+			.toEqual(mode === 'control' ? [3, 1, 1] : mode === 'shutdown during drain' ? [2, 0, 0] : [3, 0, 0]);
+	} finally { await h.cleanup(); }
+});
+
+test('review: a server mark and a calibration sample taken before session_shutdown are not recorded after it', async () => {
+	const runWith = async (shut: boolean) => {
+		const h = await session();
+		try {
+			const state = stateOf(h);
+			const p = provider(h, shut ? { 1: quit(h) } : {}, true, 30000);
+			wrap(h, p.native);
+			await h.run();
+			return { window: state().calibrationWindow, servers: progressEntries(h) };
+		} finally { await h.cleanup(); }
+	};
+	const control = await runWith(false), shut = await runWith(true);
+	expect(control.servers).toBe(1);
+	expect(shut.servers, 'the mark seen before the shutdown is not recorded').toBe(0);
+	expect(shut.window.length, 'request 1\'s sample is not learned').toBe(control.window.length - 1);
+});
+
+test('review: an original rewrite plus return_progress drops the same calibration sample as a rewrite alone', async () => {
+	const runWith = async (extra: boolean) => {
+		const h = await session();
+		try {
+			const state = stateOf(h);
+			const p = provider(h, { 2: ask(80000) }, true, 30000);
+			wrap(h, p.native);
+			const stream = h.session.agent.streamFunction;
+			h.session.agent.streamFunction = (m: any, c: any, o: any) => stream(m, c, { ...o,
+				onPayload: async (q: any) => ({ ...q, messages: [{ role: 'user', content: 'new request' }], ...(extra ? { return_progress: true } : {}) }) });
+			await h.run();
+			return state().calibrationWindow;
+		} finally { await h.cleanup(); }
+	};
+	expect(await runWith(true)).toEqual(await runWith(false));
+});
+
+test('review: a reused template object whose effort a hook rewrites in place between the two requests cannot pass as the same change', async () => {
+	const h = await session();
+	try {
+		const effort = { reasoning_effort: 'high' }, seen: string[] = [];
+		const step = (original: boolean): Step => async (m, _c, o) => {
+			const payload = await o.onPayload({ stream: true, chat_template_kwargs: effort }, m);
+			seen.push(payload.chat_template_kwargs.reasoning_effort);
+			await o.onResponse({ status: 200, headers: {} }, m);
+			if (original) await o.onProviderStreamEvent({ prompt_progress: { total: 80000, cache: 0 } }, m);
+		};
+		const p = provider(h, { 2: step(true), 3: step(false) });
+		const { accepted } = wrap(h, p.native);
+		const stream = h.session.agent.streamFunction;
+		h.session.agent.streamFunction = (m: any, c: any, o: any) => stream(m, c, { ...o, onPayload: async (q: any) => {
+			q.chat_template_kwargs.reasoning_effort = seen.length ? 'low' : 'high';
+			return q;
+		} });
+		await h.run();
+		expect(seen).toEqual(['high']);
+		expect([accepted, persisted(h).filter(isCold).length]).toEqual([[], 0]);
+	} finally { await h.cleanup(); }
+});
+
+test.each(['abort', 'timeout'])('review: a stopped request whose iterator never closes; %s ends the wait and removes both the deadline and the cancel listener', async action => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	const ctl = new AbortController(), m = { api: 'openai-completions', provider: 'local', id: 'test' } as any;
+	const first = createAssistantMessageEventStream();
+	try {
+		const stream = coldCutStream((model, _ctx, opt: any) => {
+			void (async () => { await opt.onPayload({ stream: true }, model); await opt.onResponse({ status: 200, headers: {} }, model); await opt.onProviderStreamEvent({ prompt_progress: { total: 80000, cache: 0 } }, model); })();
+			return first;
+		}, () => ({ saved: true, report: () => {}, decide: () => ({ messages: [] } as any) }));
+		const out = stream(m, { messages: [] } as any, { signal: ctl.signal });
+		await vi.advanceTimersByTimeAsync(1);
+		if (action === 'abort') ctl.abort(); else await vi.advanceTimersByTimeAsync(COLD_DRAIN_MS);
+		const result = await out.result();
+		expect(result.stopReason).toBe(action === 'abort' ? 'aborted' : 'error');
+		expect(vi.getTimerCount()).toBe(0);
+		expect(getEventListeners(ctl.signal, 'abort')).toHaveLength(0);
+	} finally { first.end(); vi.useRealTimers(); }
+});
+
+test('review: a stream that throws after the cut was chosen removes the deadline and the cancel listener', async () => {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	const ctl = new AbortController(), m = { api: 'openai-completions', provider: 'local', id: 'test' } as any;
+	try {
+		const stream = coldCutStream((model, _ctx, opt: any) => {
+			const it = { async *[Symbol.asyncIterator]() {
+				await opt.onPayload({ stream: true }, model); await opt.onResponse({ status: 200, headers: {} }, model);
+				await opt.onProviderStreamEvent({ prompt_progress: { total: 80000, cache: 0 } }, model);
+				throw new Error('socket closed');
+			} };
+			return it as any;
+		}, () => ({ saved: true, report: () => {}, decide: () => ({ messages: [] } as any) }));
+		const result = await stream(m, { messages: [] } as any, { signal: ctl.signal }).result();
+		expect(result.stopReason).toBe('error');
+		expect(vi.getTimerCount()).toBe(0);
+		expect(getEventListeners(ctl.signal, 'abort')).toHaveLength(0);
+	} finally { vi.useRealTimers(); }
 });

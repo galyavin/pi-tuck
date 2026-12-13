@@ -179,6 +179,12 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 			} });
 			output.end();
 		};
+		// Once a cut is chosen, the stopped request has no rights left: none of its events reach Pi, and it records nothing. The caller's
+		// cancel ends the attempt at once; a stopped request that does not close ends it at COLD_DRAIN_MS. Either way no cut request is sent.
+		// Whichever ends the wait (close, cancel, deadline, a throw) removes both the deadline and the cancel listener.
+		let deadline: ReturnType<typeof setTimeout> | undefined;
+		const settle = () => { clearTimeout(deadline); options?.signal?.removeEventListener("abort", cancelled); };
+		function cancelled() { settle(); end("aborted", "pi-tuck: cancelled while a cold-cache cut was being prepared; nothing was saved"); }
 		void (async () => {
 			const stop = new AbortController();
 			const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
@@ -192,16 +198,11 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 			};
 			const timer = setTimeout(release, COLD_REPORT_MS);
 			timer.unref?.();
-			// Once a cut is chosen, the stopped request has no rights left: none of its events reach Pi, and it records nothing. The caller's
-			// cancel ends the attempt at once; a stopped request that does not close ends it at COLD_DRAIN_MS. Either way no cut request is sent.
-			let deadline: ReturnType<typeof setTimeout> | undefined;
-			const cancelled = () => end("aborted", "pi-tuck: cancelled while a cold-cache cut was being prepared; nothing was saved");
-			const settle = () => { clearTimeout(deadline); options?.signal?.removeEventListener("abort", cancelled); };
 			const select = () => {
 				decided = true; clearTimeout(timer);
 				stop.abort();
 				options?.signal?.addEventListener("abort", cancelled, { once: true });
-				deadline = setTimeout(() => end("error", `pi-tuck: the stopped request did not close within ${COLD_DRAIN_MS / 1000} s, so the cold-cache cut was dropped; nothing was saved`), COLD_DRAIN_MS);
+				deadline = setTimeout(() => { settle(); end("error", `pi-tuck: the stopped request did not close within ${COLD_DRAIN_MS / 1000} s, so the cold-cache cut was dropped; nothing was saved`); }, COLD_DRAIN_MS);
 				deadline.unref?.();
 				if (options?.signal?.aborted) cancelled();
 			};
@@ -211,16 +212,13 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 					const before = onWire(value);
 					const payload = (await options?.onPayload?.(value, actual)) ?? value;
 					const after = isWire(payload) ? onWire(payload) : undefined;
-					// A body that cannot be compared on the wire goes out as the hooks made it; its sample still matches.
-					if (!live() || !before || !after || !isWire(payload) || payload.stream !== true || payload.continue_final_message !== undefined || "return_progress" in payload) {
+					change = before && after ? hookChange(before, after) : undefined;
+					// The hooks rewrote what the arm matched (any field outside the known ones, the stream and continuation flags and the
+					// field itself included): its sample is void, whatever else keeps this request as it is. A body that cannot be compared
+					// on the wire keeps its sample.
+					if (before && after && !change) { try { cold.skip?.(); } catch { /* best effort */ } }
+					if (!change || !live() || !isWire(payload) || payload.stream !== true || payload.continue_final_message !== undefined || "return_progress" in payload) {
 						release();
-						return payload;
-					}
-					change = hookChange(before, after);
-					if (!change) {
-						// The hooks rewrote what the arm matched: the request goes out as they made it, and its sample is void.
-						release();
-						try { cold.skip?.(); } catch { /* best effort */ }
 						return payload;
 					}
 					asked = true;
@@ -305,7 +303,7 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 				end("error", "pi-tuck: the cold-cache cut was dropped because its request's answer was not confirmed before output; nothing was saved");
 			}
 			end();
-		})().catch(error => end(options?.signal?.aborted ? "aborted" : "error", String(error)));
+		})().catch(error => { settle(); end(options?.signal?.aborted ? "aborted" : "error", String(error)); });
 		return output;
 	};
 }
