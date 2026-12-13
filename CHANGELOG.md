@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The footer no longer shows a server-window label. A warning appears only when Ollama confirms automatic context sizing, with how to set a fixed size; /tuck still reports the server window.
+
 ## [1.19.0]
 
 ### Added

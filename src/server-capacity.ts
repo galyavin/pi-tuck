@@ -13,15 +13,15 @@ import { notify } from "./notify";
  * model, with no `error` field, that states a positive `serving_context_length` (verified), a 0 (Ollama, limit unknown), no such
  * field in a body shaped like a real model description (Ollama, limit unknown) or a remote model; or a 2xx root with any other text
  * (not Ollama). Everything else (errors, timeouts, other statuses, redirects, unreadable or unparsed bodies, an error field, a body
- * missing the field that does not describe a model) proves nothing. After a verified window that keeps it, shown stale; before one it is a warning.
+ * missing the field that does not describe a model) proves nothing. After a verified window that keeps it (stale); before one it is the
+ * same as no candidate: an unidentified server is not reported, since the user has nothing to act on. The UI speaks only on positive,
+ * actionable evidence: one warning when Ollama confirms it has no fixed limit. Nothing goes in the footer.
  * Only openai-completions providers defined in models.json are asked. Nothing persists across sessions.
  * The owner reads Pi's raw model and config, never its own projection; the projection applies only where a consumer reads the model.
  */
 export const OLLAMA_CONTEXT_DOCS = "https://docs.ollama.com/context-length";
 /** Session entry: a notice about the server window, for the record. /tuck reads the live state from the owner, not from entries. */
 export const SERVER_WINDOW_ENTRY = "pi-tuck-server-window";
-/** The footer status key while the window is not confirmed or its re-check did not answer. */
-export const WINDOW_STATUS = "pi-tuck-window";
 const WAIT_MS = 2_000, MAX_BACKOFF_RUNS = 32, READ_TIMEOUT_MS = 10_000;
 
 type Model = NonNullable<ExtensionContext["model"]>;
@@ -122,8 +122,8 @@ interface Known { key: string; endpoint: Endpoint; last?: Evidence; failures: nu
 /** One run's frozen view; consumers on another generation, model or base get nothing. `base` is Pi's raw model base, which planning
  * reads; `wire` is the resolved endpoint base the verification came from, which the provider receives once Pi applies the auth's base. */
 interface Snapshot { generation: number; ref: string; api: string; base: string | undefined; wire: string; declared: number; server: number; limit: number; lowered: boolean; stale: boolean }
-/** What the user is told for the current model: nothing, a stale verified window, or a window that is not confirmed. */
-type Condition = "verified" | "stale" | "unconfirmed" | "unknown" | "none";
+/** The state for the current model: a verified window (current or stale), confirmed Ollama with no fixed limit, or nothing known. */
+type Condition = "verified" | "stale" | "unknown" | "none";
 
 export class ServerCapacity {
     private record: Known | undefined;
@@ -132,7 +132,6 @@ export class ServerCapacity {
     private snapshot: Snapshot | undefined;
     /** The condition last shown, with the identity and model it was for; a notice comes once per stretch of one condition. */
     private shown: { key: string; condition: Condition; ref: string; declared: number } | undefined;
-    private status: string | undefined;
     private readonly views = new WeakMap<object, { limit: number; model: Model }>();
     /** Every model this owner made: read only by consumers, never projected again. */
     private readonly projections = new WeakSet<object>();
@@ -156,7 +155,7 @@ export class ServerCapacity {
         const endpoint = await this.bounded(customEndpoint(ctx, this.deps.agentDir).catch(() => undefined), deadline);
         if (generation !== this.generation) return;
         // No endpoint (a failed or slow registry, a changed file): no identity, so no verification is borrowed; the user is told.
-        if (!endpoint || endpoint === TIMED_OUT) { this.forget(); this.show(ctx, { key: config, condition: "unconfirmed", model }); return; }
+        if (!endpoint || endpoint === TIMED_OUT) { this.forget(); this.show(ctx, { key: config, condition: "none", model }); return; }
         const key = `${config}|${endpoint.key}`;
         if (key !== this.record?.key) { this.forget(); this.record = { key, endpoint, failures: 0, retryAt: 0, confirmedRun: -1 }; }
         else this.record.endpoint = endpoint;
@@ -174,7 +173,7 @@ export class ServerCapacity {
             declared: model.contextWindow, server: now.limit, limit: Math.min(now.limit, model.contextWindow), lowered: now.limit < model.contextWindow,
             stale: record.confirmedRun !== run } : undefined;
         const condition: Condition = this.snapshot ? this.snapshot.stale ? "stale" : "verified"
-            : !now ? "unconfirmed" : now.kind === "unknown" ? "unknown" : "none";
+            : now?.kind === "unknown" ? "unknown" : "none";
         this.show(ctx, { key, condition, model });
     }
 
@@ -258,7 +257,6 @@ export class ServerCapacity {
             (s.stale ? ` The last check did not answer: verification is stale, the last verified window holds.` : "");
         const shown = this.shown;
         if (!model || !shown || shown.ref !== `${model.provider}/${model.id}` || shown.declared !== model.contextWindow) return undefined;
-        if (shown.condition === "unconfirmed") return `Server window: not confirmed; the check did not complete. Planning uses models.json's ${n(shown.declared)}.`;
         if (shown.condition === "unknown") return `Server window: Ollama did not state a fixed limit. Planning uses models.json's ${n(shown.declared)}.`;
         return undefined;
     }
@@ -287,25 +285,13 @@ export class ServerCapacity {
         this.record = undefined; this.snapshot = undefined;
     }
 
-    /** The footer status and, once per stretch of one condition, a notice. Undefined: nothing to show (no candidate, or a reset). */
+    /** Records the condition for /tuck and, once per stretch of "unknown" for one identity, warns: the one actionable state. */
     private show(ctx: ExtensionContext | undefined, next: { key: string; condition: Condition; model: Model } | undefined): void {
-        const status = next?.condition === "stale" ? "window check stale" : next?.condition === "unconfirmed" || next?.condition === "unknown" ? "window unconfirmed" : undefined;
-        if (ctx?.hasUI && status !== this.status) try { ctx.ui.setStatus(WINDOW_STATUS, status); } catch { /* an ended session */ }
-        if (ctx) this.status = status;
         const before = this.shown;
         this.shown = next && { key: next.key, condition: next.condition, ref: `${next.model.provider}/${next.model.id}`, declared: next.model.contextWindow };
-        if (!ctx || !next || before?.key === next.key && before.condition === next.condition) return;
-        const { model } = next, n = (v: number) => v.toLocaleString("en-US");
-        const text = next.condition === "stale" ? `pi-tuck: Ollama did not answer the context-limit check for ${model.id} in time. ` +
-                `Pi keeps planning for the last verified ${n(this.snapshot!.limit)} tokens until the check answers.`
-            : next.condition === "unconfirmed" ? `pi-tuck: the context-limit check for ${model.id} did not complete. Pi is planning for ` +
-                `${n(model.contextWindow)} tokens from models.json. If the server's window is smaller, it may silently drop earlier messages.`
-            : next.condition === "unknown" ? `pi-tuck: the context limit Ollama uses for ${model.id} is unknown. Pi is planning for ` +
-                `${n(model.contextWindow)} tokens from models.json; if the server's window is smaller, it may silently drop earlier messages. ` +
-                `Set a fixed context size on the server (OLLAMA_CONTEXT_LENGTH or num_ctx), or set contextWindow in models.json to match it: ` +
-                `${OLLAMA_CONTEXT_DOCS}`
-            : undefined;
-        if (!text) return;
+        if (!ctx || next?.condition !== "unknown" || before?.key === next.key && before.condition === next.condition) return;
+        const { model } = next;
+        const text = `pi-tuck: Ollama sets ${model.id}'s context size automatically, so long sessions may lose early messages; set OLLAMA_CONTEXT_LENGTH or num_ctx (${OLLAMA_CONTEXT_DOCS}).`;
         notify(ctx, text, "warning");
         this.deps.appendEntry?.(SERVER_WINDOW_ENTRY, { model: `${model.provider}/${model.id}`, text });
     }

@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ServerCapacity, ollamaEvidence, OLLAMA_CONTEXT_DOCS, SERVER_WINDOW_ENTRY, WINDOW_STATUS } from '../src/server-capacity';
+import { ServerCapacity, ollamaEvidence, OLLAMA_CONTEXT_DOCS, SERVER_WINDOW_ENTRY } from '../src/server-capacity';
 import { customEndpoint } from '../src/config-check';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { footerFigures } from '../src/footer';
@@ -118,12 +118,12 @@ test.each([['an explicit 0', { serving_context_length: 0 }], ['no field (older O
     const { ctx, notices, statuses } = context();
     for (let run = 0; run < 30; run++) await capacity.prepare(ctx);
     expect(calls).toHaveLength(60); // the check never stops while the limit is unknown: root and show, every run
-    expect(statuses.get(WINDOW_STATUS)).toBe('window unconfirmed');
-    expect(notices).toEqual([`pi-tuck: the context limit Ollama uses for qwen is unknown. Pi is planning for 131,072 tokens from models.json; if the server's window is smaller, it may silently drop earlier messages. Set a fixed context size on the server (OLLAMA_CONTEXT_LENGTH or num_ctx), or set contextWindow in models.json to match it: ${OLLAMA_CONTEXT_DOCS}`]);
+    expect(statuses.size).toBe(0); // the footer is never touched
+    expect(notices).toEqual([`pi-tuck: Ollama sets qwen's context size automatically, so long sessions may lose early messages; set OLLAMA_CONTEXT_LENGTH or num_ctx (${OLLAMA_CONTEXT_DOCS}).`]);
     expect(entries).toEqual([{ type: SERVER_WINDOW_ENTRY, data: { model: 'ollama/qwen', text: notices[0] } }]);
     expect(capacity.describe(ctx.model)).toContain('did not state a fixed limit');
-    capacity.resetSession(ctx); // a new stretch: the status clears, the check runs again, the notice comes again
-    expect(statuses.get(WINDOW_STATUS)).toBeUndefined();
+    capacity.resetSession(ctx); // a new stretch: the check runs again, the notice comes again
+    expect(statuses.size).toBe(0);
     await capacity.prepare(ctx);
     expect(notices).toHaveLength(2);
     expect(calls).toHaveLength(62);
@@ -134,13 +134,13 @@ test('a real automatic-sizing show (Ollama 0.40.22): unknown when fresh and afte
     const { fetchImpl } = server(OLLAMA, () => Promise.resolve(new Response(JSON.stringify(answer))));
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
     const { ctx, notices, statuses } = context();
-    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.get(WINDOW_STATUS) ?? 'fresh']; };
-    expect(await at()).toEqual([131_072, 'window unconfirmed']); // fresh, automatic sizing
-    expect(notices.at(-1)).toContain('is unknown');
+    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.size]; };
+    expect(await at()).toEqual([131_072, 0]); // fresh, automatic sizing
+    expect(notices.at(-1)).toContain('context size automatically');
     answer = { ...AUTO, serving_context_length: 8192 }; // the user sets a fixed size; no restart
-    expect(await at()).toEqual([8192, 'fresh']);
+    expect(await at()).toEqual([8192, 0]);
     answer = AUTO; // back to automatic sizing: a verified limit no longer holds
-    expect(await at()).toEqual([131_072, 'window unconfirmed']);
+    expect(await at()).toEqual([131_072, 0]);
     expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
     expect(notices.join('\n')).not.toContain('did not complete');
 });
@@ -150,15 +150,15 @@ test('verified, then an empty 200 {}, then recovery: a stale keep, never unknown
     const { fetchImpl } = server(OLLAMA, () => Promise.resolve(new Response(JSON.stringify(answer))));
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl });
     const { ctx, statuses } = context();
-    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.get(WINDOW_STATUS) ?? 'fresh']; };
-    expect(await at()).toEqual([8192, 'fresh']);
+    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.size]; };
+    expect(await at()).toEqual([8192, 0]);
     for (const empty of [{}, { error: 'unavailable' }, { ...AUTO, error: 'unavailable' }]) {
         answer = empty;
-        expect(await at()).toEqual([8192, 'window check stale']);
+        expect(await at()).toEqual([8192, 0]);
         expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toEqual({ max_tokens: 100 });
     }
     answer = { serving_context_length: 8192 };
-    expect(await at()).toEqual([8192, 'fresh']);
+    expect(await at()).toEqual([8192, 0]);
 });
 
 test('no notice for a remote model, a non-Ollama server or a built-in provider; a built-in provider makes no request', async () => {
@@ -208,12 +208,12 @@ test('a re-check that does not answer keeps the last verified window, shown stal
     const { ctx, notices, statuses } = context();
     const window = () => capacity.model(ctx.model).contextWindow;
     await capacity.prepare(ctx);
-    expect([window(), statuses.get(WINDOW_STATUS)]).toEqual([8192, undefined]);
+    expect([window(), statuses.size]).toEqual([8192, 0]);
     answer = 'hang'; // timeout
     await capacity.prepare(ctx);
-    expect([window(), statuses.get(WINDOW_STATUS)]).toEqual([8192, 'window check stale']);
+    expect([window(), statuses.size]).toEqual([8192, 0]);
     expect(capacity.describe(ctx.model)).toContain('verification is stale');
-    expect(notices.filter(n => n.includes('did not answer'))).toHaveLength(1);
+    expect(notices).toEqual([]); // a stale keep is not announced
     expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toEqual({ max_tokens: 100 });
     answer = { json: { serving_context_length: 4096 } };
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -229,21 +229,21 @@ test('8192, then a timeout, then 4096, then unknown; a failed read is stale, nev
         : Promise.resolve(new Response(JSON.stringify((answer as { json: unknown }).json))));
     const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, waitMs: 30 });
     const { ctx, notices, statuses } = context();
-    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.get(WINDOW_STATUS) ?? 'fresh']; };
-    expect(await at()).toEqual([8192, 'fresh']);
+    const at = async () => { await capacity.prepare(ctx); return [capacity.model(ctx.model).contextWindow, statuses.size]; };
+    expect(await at()).toEqual([8192, 0]);
     answer = 'hang';
-    expect(await at()).toEqual([8192, 'window check stale']);
+    expect(await at()).toEqual([8192, 0]);
     release!(); await new Promise(resolve => setTimeout(resolve, 0));
     answer = { json: { serving_context_length: 4096 } };
-    expect(await at()).toEqual([4096, 'fresh']);
+    expect(await at()).toEqual([4096, 0]);
     answer = 'network';
-    expect(await at()).toEqual([4096, 'window check stale']);
+    expect(await at()).toEqual([4096, 0]);
     answer = { json: AUTO }; // automatic sizing omits the field: the unknown path, with its warning
-    expect(await at()).toEqual([131_072, 'window unconfirmed']);
+    expect(await at()).toEqual([131_072, 0]);
     expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
-    expect(notices.at(-1)).toContain('is unknown');
+    expect(notices.at(-1)).toContain('context size automatically');
     answer = 'network'; // unknown keeps probing; a failed probe leaves it unknown, never stale
-    expect(await at()).toEqual([131_072, 'window unconfirmed']);
+    expect(await at()).toEqual([131_072, 0]);
     expect(notices.join('\n')).not.toContain('did not complete');
 });
 
@@ -370,4 +370,97 @@ test('the footer shows the verified window, not the one Pi reports from models.j
     expect(footerFigures(capacity.context(full as never), undefined, undefined).window).toBe(131_072);
     await capacity.prepare(full as never);
     expect(footerFigures(capacity.context(full as never), undefined, undefined).window).toBe(8192);
+});
+
+test('the footer is never touched: across verified, stale, unknown, a failed check, a non-Ollama server and a lookup timeout, setStatus is not called', async () => {
+    const setStatus = vi.fn();
+    const spied = (m: Model<Api> = model(), registry?: () => Promise<unknown>) => {
+        const { ctx, notices } = context(m);
+        (ctx as unknown as { ui: { setStatus: unknown } }).ui.setStatus = setStatus;
+        if (registry) (ctx as unknown as { modelRegistry: unknown }).modelRegistry = { getApiKeyAndHeaders: registry };
+        return { ctx, notices };
+    };
+    // verified, then stale (the re-check fails), then recovered, then automatic sizing
+    let answer: 'ok' | 'down' | 'auto' = 'ok';
+    const first = server(OLLAMA, () => answer === 'down' ? Promise.reject(new TypeError('fetch failed')) : Promise.resolve(new Response(JSON.stringify(answer === 'auto' ? AUTO : { serving_context_length: 8192 }))));
+    const owner = new ServerCapacity({ agentDir: agentDir(), fetch: first.fetchImpl, waitMs: 30 });
+    const a = spied();
+    for (const next of ['ok', 'down', 'ok', 'auto', 'ok'] as const) { answer = next; await owner.prepare(a.ctx); }
+    expect(a.notices).toHaveLength(1); // only the automatic-sizing warning
+    // a failed check, a non-Ollama server, a non-2xx root
+    for (const [root, show] of [['network', OLLAMA], [{ text: 'llama.cpp' }, { json: {} }], [{ status: 404, json: { error: 'not found' } }, { json: { serving_context_length: 8192 } }]] as [Reply, Reply][]) {
+        const other = new ServerCapacity({ agentDir: agentDir(), fetch: server(root, show).fetchImpl, waitMs: 30 });
+        const b = spied();
+        for (let run = 0; run < 3; run++) await other.prepare(b.ctx);
+        expect(b.notices).toEqual([]);
+    }
+    // a lookup that never answers (timeout) and one that fails
+    for (const registry of [() => new Promise<never>(() => {}), () => Promise.reject(new Error('registry down'))]) {
+        const other = new ServerCapacity({ agentDir: agentDir(), fetch: server(OLLAMA, { json: { serving_context_length: 8192 } }).fetchImpl, waitMs: 30 });
+        const c = spied(model(), registry);
+        await other.prepare(c.ctx);
+        expect(c.notices).toEqual([]);
+    }
+    expect(setStatus).not.toHaveBeenCalled();
+});
+
+test('a root that answers with an error status (a proxy 404 with JSON) proves nothing: no notice, no entry, no status, the window unchanged', async () => {
+    const { calls, fetchImpl } = server({ status: 404, json: { error: 'page not found' } }, { json: { serving_context_length: 8192 } });
+    const entries: unknown[] = [];
+    const capacity = new ServerCapacity({ agentDir: agentDir(), fetch: fetchImpl, appendEntry: (type, data) => entries.push({ type, data }) });
+    const { ctx, notices, statuses } = context();
+    for (let run = 0; run < 5; run++) await capacity.prepare(ctx);
+    expect(calls.length).toBeGreaterThan(0); // it was asked
+    expect([notices, entries, statuses.size]).toEqual([[], [], 0]);
+    expect(capacity.model(ctx.model)).toBe(ctx.model);
+    expect(capacity.model(ctx.model).contextWindow).toBe(131_072);
+    expect(capacity.payload({ max_completion_tokens: 100 }, ctx.model)).toBeUndefined();
+});
+
+/** Two models on one Ollama: `fixed` states 8192, `auto` states nothing (automatic sizing). */
+const twoModels = () => {
+    const providers = { ollama: { baseUrl: 'http://ollama.test:11434/v1', api: 'openai-completions', models: [{ id: 'fixed' }, { id: 'auto' }] } };
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+        if (!url.endsWith('/api/show')) return new Response('Ollama is running');
+        return new Response(JSON.stringify(JSON.parse(String(init?.body)).model === 'fixed' ? { serving_context_length: 8192 } : AUTO));
+    }) as unknown as typeof fetch;
+    return { providers, fetchImpl };
+};
+
+test('model switches: resetModel and resetSession leave no status and no stale notice; a switch to confirmed automatic sizing warns once', async () => {
+    const { providers, fetchImpl } = twoModels();
+    const entries: unknown[] = [];
+    const capacity = new ServerCapacity({ agentDir: agentDir(providers), fetch: fetchImpl, appendEntry: (type, data) => entries.push({ type, data }) });
+    const fixed = context(model({ id: 'fixed' })), auto = context(model({ id: 'auto' }));
+    const statuses = fixed.statuses;
+    auto.ctx.ui.setStatus = fixed.ctx.ui.setStatus; // one spy for both
+    await capacity.prepare(fixed.ctx);
+    expect(capacity.model(fixed.ctx.model).contextWindow).toBe(8192);
+    expect([fixed.notices, entries, statuses.size]).toEqual([[], [], 0]);
+    capacity.resetModel(fixed.ctx); // the switch away
+    expect([capacity.describe(fixed.ctx.model), fixed.notices, statuses.size]).toEqual([undefined, [], 0]);
+    for (let run = 0; run < 4; run++) await capacity.prepare(auto.ctx);
+    expect(auto.notices).toHaveLength(1);
+    expect(auto.notices[0]).toContain("auto's context size automatically");
+    expect(entries).toHaveLength(1);
+    capacity.resetSession(auto.ctx); // a session switch clears the record and warns nothing by itself
+    expect([capacity.describe(auto.ctx.model), auto.notices.length, entries.length, statuses.size]).toEqual([undefined, 1, 1, 0]);
+    await capacity.prepare(fixed.ctx); // back on a verified model: silent
+    expect([fixed.notices, auto.notices.length, statuses.size]).toEqual([[], 1, 0]);
+});
+
+test('the warning is once per unresolved episode: repeated runs on one identity warn once; a new model or an edit of models.json is a new episode', async () => {
+    const { providers, fetchImpl } = twoModels();
+    const dir = agentDir(providers);
+    const capacity = new ServerCapacity({ agentDir: dir, fetch: fetchImpl });
+    const { ctx, notices } = context(model({ id: 'auto' }));
+    for (let run = 0; run < 10; run++) await capacity.prepare(ctx);
+    expect(notices).toHaveLength(1);
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { ollama: { ...providers.ollama, models: [{ id: 'fixed' }, { id: 'auto', name: 'edited' }] } } }));
+    for (let run = 0; run < 3; run++) await capacity.prepare(ctx); // the file's content is part of the identity
+    expect(notices).toHaveLength(2);
+    const other = context(model({ id: 'auto', baseUrl: 'http://ollama.test:11434/v1' }));
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { ollama: { baseUrl: 'http://ollama.test:11434/v1', api: 'openai-completions', models: [{ id: 'auto' }] } } }));
+    for (let run = 0; run < 3; run++) await capacity.prepare(other.ctx);
+    expect(other.notices).toHaveLength(1);
 });

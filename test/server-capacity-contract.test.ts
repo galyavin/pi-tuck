@@ -3,14 +3,14 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Api, Model } from '@earendil-works/pi-ai';
-import { ServerCapacity, WINDOW_STATUS } from '../src/server-capacity';
+import { ServerCapacity } from '../src/server-capacity';
 import { llamaContinuationStream } from '../src/llama-continuation';
 import { coldCutStream } from '../src/cold-cut';
 /** A real /api/show from a stock Ollama 0.40.22 on automatic context sizing (no OLLAMA_CONTEXT_LENGTH, no num_ctx): no serving_context_length. */
 const AUTO = JSON.parse(readFileSync(new URL('./fixtures/ollama-show-auto-0.40.22.json', import.meta.url), 'utf8')) as Record<string, unknown>;
 
 // The P3.3 contract (stefan 16:21Z, adopted by the CEO 2026-12-12): one snapshot per run; a verified window is kept, visibly stale, until
-// newer definitive evidence; everything unverified is warned once per stretch; requests are byte-identical without a verified window.
+// newer definitive evidence; only confirmed automatic sizing (unknown) is warned, once per stretch, and the footer is never touched; requests are byte-identical without a verified window.
 
 const A = 'http://a.test:11434/v1', B = 'http://b.test:11434/v1', C = 'http://c.test:11434/v1';
 const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -87,7 +87,7 @@ test.each(['max_completion_tokens', 'max_tokens'] as const)('stefan 16:21Z: a bo
         const { body } = await sendThrough(capacity, model, 'x'.repeat(1000));
         expect(body).toEqual(await reference(model, 'x'.repeat(1000), window));
         expect(body.max_completion_tokens).toBeUndefined();
-        expect(statuses.get(WINDOW_STATUS)).toBe(run === 2 ? 'window check stale' : undefined);
+        expect(statuses.size, `run ${run}`).toBe(0);
     }
 });
 
@@ -120,9 +120,8 @@ test('the endpoint resolves every run: A then B is probed in the same run; a cac
     const failing = session(() => model, () => 'fail');
     await capacity.prepare(failing.ctx);
     expect(capacity.model(model)).toBe(model);
-    expect(failing.statuses.get(WINDOW_STATUS)).toBe('window unconfirmed');
-    expect(failing.notices).toEqual([expect.stringContaining('did not complete')]);
-    expect(failing.notices[0]).not.toContain('Ollama');
+    expect(failing.statuses.size).toBe(0);
+    expect(failing.notices).toEqual([]); // nothing identified, nothing to act on
 });
 
 test('a verified Ollama window bypasses the llama.cpp continuation, even at equality: one request, clamped, cap in max_tokens', async () => {
@@ -213,7 +212,7 @@ test.each([
     ['show 200 with an empty remote model', () => json({ serving_context_length: 8192, remote_model: '' }), 'show'],
     ['show 200 with a null remote host and a larger limit', () => json({ serving_context_length: 131_072, remote_host: null }), 'show'],
     ['show 200 with a null remote model', () => json({ serving_context_length: 8192, remote_model: null }), 'show'],
-] as const)('stefan 16:37Z: after a verified 8192, %s never evicts it: a visible stale keep on that run, verified again on the next healthy one', async (_name, odd, where) => {
+] as const)('stefan 16:37Z: after a verified 8192, %s never evicts it: a silent stale keep on that run, verified again on the next healthy one', async (_name, odd, where) => {
     const dir = agentDir(); writeModels(dir);
     let bad = false;
     const fetchImpl = (async (url: string) => {
@@ -224,14 +223,14 @@ test.each([
     const capacity = new ServerCapacity({ agentDir: dir, fetch: fetchImpl, waitMs: 50 });
     const model = candidate('max_completion_tokens');
     const { ctx, statuses, notices } = session(() => model, () => A);
-    for (const [run, odd_, status] of [[0, false, undefined], [1, true, 'window check stale'], [2, false, undefined]] as const) {
+    for (const [run, odd_] of [[0, false], [1, true], [2, false]] as const) {
         bad = odd_;
         await capacity.prepare(ctx);
         expect(capacity.model(model).contextWindow, `run ${run}`).toBe(8192);
         expect((await sendThrough(capacity, model, 'hi')).body, `run ${run}`).toEqual(await reference(model, 'hi', 8192));
-        expect(statuses.get(WINDOW_STATUS), `run ${run}`).toBe(status);
+        expect(statuses.size, `run ${run}`).toBe(0);
     }
-    expect(notices).toEqual([expect.stringContaining('did not answer')]);
+    expect(notices).toEqual([]);
 });
 
 test('a fresh endpoint whose root is not Ollama stays out (no warning); a valid remote string after a verified window ends protection', async () => {
@@ -243,7 +242,7 @@ test('a fresh endpoint whose root is not Ollama stays out (no warning); a valid 
     const { ctx, statuses, notices } = session(() => model, () => A);
     await capacity.prepare(ctx);
     expect(capacity.model(model)).toBe(model);
-    expect(statuses.get(WINDOW_STATUS)).toBeUndefined();
+    expect(statuses.size).toBe(0);
     capacity.resetSession(ctx);
     root = () => json('Ollama is running');
     await capacity.prepare(ctx);
@@ -264,13 +263,13 @@ test('scope: an id models.json does not list under its provider is never asked o
     let lookups = 0;
     const unlisted = session(() => model, () => { lookups++; return A; });
     await capacity.prepare(unlisted.ctx);
-    expect([calls, lookups, unlisted.notices, unlisted.statuses.get(WINDOW_STATUS)]).toEqual([0, 0, [], undefined]);
+    expect([calls, lookups, unlisted.notices, unlisted.statuses.size]).toEqual([0, 0, [], 0]);
     writeModels(dir);
     const failing = session(() => model, () => 'fail');
     await capacity.prepare(failing.ctx);
     expect(calls).toBe(0);
-    expect(failing.notices).toEqual([expect.stringContaining('did not complete')]);
-    expect(failing.statuses.get(WINDOW_STATUS)).toBe('window unconfirmed');
+    expect(failing.notices).toEqual([]);
+    expect(failing.statuses.size).toBe(0);
 });
 
 test('one deadline spans the registry lookup and the check: slow stages cannot add up past waitMs', async () => {
@@ -314,7 +313,7 @@ test.each(['resetModel', 'resetSession'] as const)('stefan 16:51Z: a %s during t
 const rng = (seed: number) => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 type Outcome = { kind: 'verified'; limit: number } | { kind: 'unknown' } | { kind: 'remote' } | { kind: 'notOllama' } | { kind: 'transient' };
 
-test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: no larger window or missing cap after a verification; every unverified state warned; one request per run', async seed => {
+test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: no larger window or missing cap after a verification; only unknown warned; one request per run', async seed => {
     const r = rng(seed), pick = <T,>(items: readonly T[]) => items[Math.floor(r() * items.length)]!;
     const field: Field = pick(['max_completion_tokens', 'max_tokens'] as const);
     const dir = agentDir();
@@ -406,12 +405,12 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
         const last = other || unresolved ? undefined : ref.last;
         const onWire = last?.kind === 'verified' && sentBase.replace(/\/+$/, '') === registry;
         const condition = other ? 'none' : last?.kind === 'verified' ? ref.confirmed ? 'verified' : 'stale'
-            : !last ? 'unconfirmed' : last.kind === 'unknown' ? 'unknown' : 'none';
+            : last?.kind === 'unknown' ? 'unknown' : 'none';
         const where = `seed ${seed} step ${step}: ${identity} ${condition} ${JSON.stringify(last)} sent ${sentBase}`;
         expect(body, where).toEqual(await reference(current, prompt, onWire && last?.kind === 'verified' ? last.limit : undefined));
         if (onWire) expect(body.max_completion_tokens, where).toBeUndefined();
-        expect(statuses.get(WINDOW_STATUS), where).toBe(condition === 'stale' ? 'window check stale' : condition === 'unconfirmed' || condition === 'unknown' ? 'window unconfirmed' : undefined);
-        const stretch = ['stale', 'unconfirmed', 'unknown'].includes(condition) ? `${identity}|${condition}` : undefined;
+        expect(statuses.size, where).toBe(0);
+        const stretch = condition === 'unknown' ? `${identity}|${condition}` : undefined;
         expect(notices.length - before, where).toBe(stretch && stretch !== ref.stretch ? 1 : 0);
         ref.stretch = other ? undefined : `${identity}|${condition}`;
         await tick(1);
@@ -422,7 +421,7 @@ test.each(Array.from({ length: 40 }, (_, i) => i + 1))('state machine, seed %i: 
 
 test("/tuck takes the window line from the owner only: an old notice for another model on the branch is not replayed", async () => {
     const { statusText } = await import('../src/status');
-    const branch = [{ type: 'custom', customType: 'pi-tuck-server-window', data: { model: 'ollama/other', text: 'pi-tuck: Ollama the context limit Ollama uses for other is unknown.' } }];
-    expect(statusText({ version: 'x', active: true, branch: branch as never, cutAt: undefined })).not.toContain('is unknown');
+    const branch = [{ type: 'custom', customType: 'pi-tuck-server-window', data: { model: 'ollama/other', text: "pi-tuck: Ollama sets other's context size automatically." } }];
+    expect(statusText({ version: 'x', active: true, branch: branch as never, cutAt: undefined })).not.toContain('context size automatically');
     expect(statusText({ version: 'x', active: true, branch: branch as never, cutAt: undefined, serverWindow: 'Server window: 8,192 tokens' })).toContain('Server window: 8,192 tokens');
 });
