@@ -1429,9 +1429,12 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (decision.kind !== "cut") return { messages };
         return { messages: commit(decision, native, "tool-loop"), native };
     };
-    // Cold-cache cut (cold-cut.ts). context_with_system arms one request: the next stream call that carries exactly that request may be
-    // cut when its server reports a cold start. One shot: an unmatched call (a cache warmer, a continuation) disarms it.
-    let coldCandidate: { ctx: ExtensionContext; messages: Messages; tokens: number; key: string; length: number; last: string } | undefined;
+    // Cold-cache cut (cold-cut.ts). context_with_system arms one request: the next stream call that carries exactly that request, for this
+    // session, run, branch leaf and route, may be cut when its server reports a cold start. One shot: an unmatched call (a cache warmer, a
+    // continuation) disarms it. Each request has its own generation, so an older request's late callbacks cannot touch a newer one's state.
+    type ColdCandidate = { ctx: ExtensionContext; messages: Messages; tokens: number; route: { provider: string; id: string; api: string; baseUrl?: string };
+        session: string; leaf: string | null; run: Run; generation: number; snapshot: ReturnType<typeof convertToLlm>; sample: typeof calibration.pending };
+    let coldCandidate: ColdCandidate | undefined, coldGeneration = 0;
     // A model whose server sent a progress report: recorded once on the branch at the next message end, so a resumed branch arms its
     // first request (the likeliest cold one) instead of waiting for the mark.
     let coldReport: ProgressServer | undefined;
@@ -1441,42 +1444,90 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const branch = ctx.sessionManager.getBranch(), share = hitShare(branch);
         return share !== undefined && share >= COLD_HIT_SHARE && warmSinceColdCut(branch);
     };
-    const coldArm = (model: { provider: string; api: string; id: string }, context: TranscriptContext): ColdArm | undefined => {
+    const coldArm = (model: { provider: string; api: string; id: string; baseUrl?: string }, context: TranscriptContext, sessionId?: string): ColdArm | undefined => {
         const candidate = coldCandidate; coldCandidate = undefined;
-        // Compaction may have been switched off since the context that armed this request.
-        if (candidate && (standDown(candidate.ctx) || !active())) return undefined;
-        if (!candidate || candidate.key !== `${model.provider}/${model.id}` || context.messages.length !== candidate.length ||
-            JSON.stringify(context.messages.at(-1)) !== candidate.last) return undefined;
+        if (!candidate || sessionId === undefined || sessionId !== candidate.session) return undefined;
+        const { ctx, route } = candidate;
+        if (model.provider !== route.provider || model.id !== route.id || model.api !== route.api || model.baseUrl !== route.baseUrl) return undefined;
+        // The attempt belongs to this request only: compaction still on, the same run admitted with nothing pending, no newer request, the
+        // same branch leaf.
+        const current = () => !standDown(ctx) && active() && !failure() && run === candidate.run && run.phase === "admitted" && !view(ctx).pending &&
+            coldGeneration === candidate.generation && ctx.sessionManager.getLeafId() === candidate.leaf;
+        if (!current() || !isDeepStrictEqual(context.messages, candidate.snapshot)) return undefined;
+        // Only this request's own calibration sample: a newer request's is another object.
+        const dropSample = () => { if (calibration.pending === candidate.sample) calibration.pending = undefined; };
         const server: ProgressServer = { provider: model.provider, api: model.api, id: model.id };
-        const saved = savedProgressServer(candidate.ctx.sessionManager.getBranch(), server);
-        return { saved, live: () => !(standDown(candidate.ctx) || !active()), report: () => { if (!saved) coldReport = server; }, decide: ({ total, cache }) => coldCut(candidate, total, cache) };
+        const saved = savedProgressServer(ctx.sessionManager.getBranch(), server);
+        let plan: ColdPlan | undefined, accepted = false;
+        return {
+            saved, live: current,
+            report: () => { if (current() && !saved) coldReport = server; },
+            mark: () => { if (current()) coldMark(model); },
+            skip: dropSample,
+            decide: ({ total, cache }) => {
+                if (plan || !current()) return undefined;
+                plan = coldPlan(candidate, total, cache);
+                if (plan) dropSample();
+                return plan?.request;
+            },
+            accept: () => {
+                if (!plan || accepted || !current() || candidate.run.pendingBoundaryReceipts.length) return false;
+                accepted = true;
+                return coldPublish(candidate, plan);
+            },
+        };
     };
     // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report.
     const coldMark = (model: { provider: string; api: string; id: string }) => { coldReport ??= { provider: model.provider, api: model.api, id: model.id }; };
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
-    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (lean.ts). On a free model W is 0.
-    const coldCut = (candidate: NonNullable<typeof coldCandidate>, total: number, cache: number): TranscriptContext | undefined => {
+    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (lean.ts). On a free model W is 0. The plan is
+    // private: nothing is installed until the cut request's server answers (coldPublish).
+    type ColdPlan = { install: () => Messages; previousClips: ReadonlyMap<string, Clip>; cutTokens: number; sent: ReturnType<typeof convertToLlm>; request: TranscriptContext };
+    const coldPlan = (candidate: ColdCandidate, total: number, cache: number): ColdPlan | undefined => {
         const { ctx, messages, tokens } = candidate;
-        if (standDown(ctx) || !active() || failure() || run?.phase !== "admitted" || view(ctx).pending) return undefined;
         const inputs = leanInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
         const charge = inputs.rereads + (price === undefined ? 0 : leanRework(inputs, price));
         if (!(cold > charge) || !(total >= COLD_FLOOR_SHARE * normalLine(ctx))) return undefined;
         const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
-        const decision = decide(room, band, true);
-        const kept = decision.kind === "cut" ? corrected(reducedTokens(project(decision)), ctx) : Infinity;
-        if (decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
-            run.prompt && !carriesPrompt(project(decision), run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
-            restoreClips(previousClips);
-            return undefined;
+        try {
+            const decision = decide(room, band, true);
+            const request = decision.kind === "cut" ? project(decision) : undefined;
+            const kept = request ? corrected(reducedTokens(request), ctx) : Infinity;
+            if (!request || decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
+                run?.prompt && !carriesPrompt(request, run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
+                restoreClips(previousClips);
+                return undefined;
+            }
+            assertNativeToolRounds(request);
+            const cutTokens = reducedTokens(request);
+            observeBudget(cutTokens, ctx);
+            const sent = convertToLlm(request);
+            return { install: () => commit(decision, false, COLD_CUT_REASON), previousClips, cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
+        } catch (error) { restoreClips(previousClips); throw error; }
+    };
+    // The cut request's server answered: install the plan as the pending cut atBoundary saves, if what it installs is the request that was
+    // sent. Otherwise nothing of it survives (no pending cut, clips, history tools or receipt draft), and the run fails as an ordinary
+    // planning fault: nothing reached the session file.
+    // The summary message's timestamp is when its entry was made (planned, then installed); it is not part of the request.
+    const untimed = (messages: ReturnType<typeof convertToLlm>) => messages.map(({ timestamp: _, ...message }) => message);
+    const coldPublish = (candidate: ColdCandidate, plan: ColdPlan) => {
+        const { ctx } = candidate, tools = pi.getActiveTools(), proposal = proposalId;
+        let installed: Messages;
+        try {
+            installed = plan.install();
+            if (!isDeepStrictEqual(untimed(convertToLlm(installed)), untimed(plan.sent))) throw new Error("the installed cut is not the request that was sent");
+        } catch (error) {
+            proposalId = proposal;
+            fail(new Error(`cold-cache cut not installed: ${error instanceof Error ? error.message : String(error)}`), ctx);
+            restoreClips(plan.previousClips);
+            const now = pi.getActiveTools();
+            if (now.length !== tools.length || now.some((name, i) => name !== tools[i])) pi.setActiveTools(tools);
+            return false;
         }
-        const cut = commit(decision, false, COLD_CUT_REASON);
-        assertNativeToolRounds(cut);
-        const cutTokens = reducedTokens(cut);
-        observeBudget(cutTokens, ctx);
-        calibration.estimatedTokens = corrected(cutTokens, ctx);
-        const llm = convertToLlm(cut);
-        calibration.pending = cutTokens > 0 && Number.isSafeInteger(cutTokens) ? { identity: identityFor(ctx), tokens: cutTokens, messages: cut, snapshot: structuredClone(llm) } : undefined;
-        return normalizeContext({ messages: llm });
+        calibration.estimatedTokens = corrected(plan.cutTokens, ctx);
+        calibration.pending = plan.cutTokens > 0 && Number.isSafeInteger(plan.cutTokens)
+            ? { identity: identityFor(ctx), tokens: plan.cutTokens, messages: installed, snapshot: structuredClone(convertToLlm(installed)) } : undefined;
+        return true;
     };
     pi.on("context", (event, ctx) => {
         try {
@@ -1529,7 +1580,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             run.rejectedBudget = undefined;
         }
         calibration.pending = undefined;
-        coldCandidate = undefined;
+        coldCandidate = undefined; coldGeneration++;
 		try {
 			if (!active()) return;
 			access();
@@ -1580,9 +1631,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             if (tokens > 0 && Number.isSafeInteger(tokens)) calibration.pending = {
                 identity: identityFor(ctx), tokens, messages, snapshot: structuredClone(convertToLlm(messages)),
             };
-            if (!wouldRefuse && !native && coldEligible(ctx)) {
-                const last = calibration.pending?.snapshot.at(-1) ?? convertToLlm(messages.slice(-1))[0];
-                coldCandidate = { ctx, messages, tokens, key: `${ctx.model.provider}/${ctx.model.id}`, length: calibration.pending?.snapshot.length ?? convertToLlm(messages).length, last: JSON.stringify(last) };
+            if (!wouldRefuse && !native && run && coldEligible(ctx)) {
+                const { provider, id, api, baseUrl } = ctx.model, sample = calibration.pending;
+                coldCandidate = { ctx, messages, tokens, route: { provider, id, api, baseUrl }, session: ctx.sessionManager.getSessionId(),
+                    leaf: ctx.sessionManager.getLeafId(), run, generation: coldGeneration, snapshot: sample?.snapshot ?? structuredClone(convertToLlm(messages)), sample };
             }
             if (messages !== event.messages) return { messages };
 

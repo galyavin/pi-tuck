@@ -1,6 +1,7 @@
 import { createAssistantMessageEventStream, type Api, type AssistantMessageEvent, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ApiStreamSimpleFunction } from "@earendil-works/pi-ai/compat";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isDeepStrictEqual } from "node:util";
 import { cutEpochs, promptTokens } from "./epochs";
 
 /**
@@ -71,27 +72,72 @@ export function serverTimings(event: unknown): boolean {
 		typeof (timings as { cache_n?: unknown }).cache_n === "number");
 }
 
+/** A selected cut waits this long for the stopped request to close before it is dropped: an adapter honours the stop in milliseconds,
+ * so only a stream that ignores it waits here. Provisional (stefan, 2026-12-12), pending the stop-to-close measurement. */
+export const COLD_DRAIN_MS = 5_000;
+
 /**
  * A request the compactor may cut once its server reports a cold start: `decide` returns the cut request, or nothing to let it run.
  * `saved`: the branch records that this model's server sent progress reports before (so a resumed branch asks at once); `report` is
- * called on the first report, so the compactor can record it.
+ * called on the first report, so the compactor can record it. `live`, when given, is asked once the payload is built, after the stopped
+ * request closes and before the cut request is sent: false (compaction switched off, the host inactive, another request or run) releases
+ * the stream and leaves the payload unchanged, or drops the cut. `skip`: the provider hooks changed the request beyond the known fields,
+ * so it goes out as they made it and its calibration sample no longer matches. `accept`: the cut request's server answered 2xx; true once
+ * the cut is installed. Without it, a cut request is never trusted. `mark`, when given, records the server's mark for this request.
  */
-/** `live`, when given, is asked again once the payload is built: false (compaction switched off, host inactive) releases the stream and leaves the payload unchanged. */
-export interface ColdArm { saved: boolean; live?(): boolean; report(): void; decide(progress: { total: number; cache: number }): TranscriptContext | undefined }
-export type ColdArmFn = (model: Model<Api>, context: TranscriptContext) => ColdArm | undefined;
+export interface ColdArm {
+	saved: boolean; live?(): boolean; report(): void; decide(progress: { total: number; cache: number }): TranscriptContext | undefined;
+	skip?(): void; accept?(): boolean; mark?(): void;
+}
+/** `sessionId`: the stream call's own (Pi sets it from the session that built the request). */
+export type ColdArmFn = (model: Model<Api>, context: TranscriptContext, sessionId?: string) => ColdArm | undefined;
 
 type Wire = Record<string, unknown>;
 const isWire = (value: unknown): value is Wire => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-/** Whether a raw chunk ends the wait for a progress report: anything but a report or the empty role-only opener a llama-server sends
- * before its reports (`delta: {role, content: ""}`, no finish reason). Releasing on that opener would drop every report that follows. */
-const startsOutput = (event: unknown) => !isWire(event) || !("prompt_progress" in event) && !(Array.isArray(event.choices) && event.choices.length > 0 &&
-	event.choices.every(c => isWire(c) && c.finish_reason == null && isWire(c.delta) && Object.entries(c.delta).every(([k, v]) => k === "role" || v === "" || v == null)));
+/** Choices that carry no output yet: the empty role-only opener a llama-server sends before its reports (`delta: {role, content: ""}`). */
+const opener = (choices: unknown[]) => choices.every(c => isWire(c) && c.finish_reason == null && isWire(c.delta) &&
+	Object.entries(c.delta).every(([k, v]) => k === "role" || v === "" || v == null));
+const carriesOutput = (event: Wire) => Array.isArray(event.choices) && event.choices.length > 0 && !opener(event.choices);
+/** Whether a raw chunk ends the wait for a progress report: anything but a report or the opener. Releasing on the opener would drop every
+ * report that follows. */
+const startsOutput = (event: unknown) => !isWire(event) || !("prompt_progress" in event) && !(Array.isArray(event.choices) && event.choices.length > 0 && opener(event.choices));
+
+const CAPS = ["max_tokens", "max_completion_tokens"];
+/** A body's one reply limit: Infinity without one; undefined when it is not a positive integer or two cap fields disagree. */
+function limit(body: Wire): number | undefined {
+	const values = CAPS.map(f => body[f]).filter(v => v !== undefined);
+	if (!values.every(v => Number.isSafeInteger(v) && (v as number) > 0) || new Set(values).size > 1) return undefined;
+	return values.length ? values[0] as number : Infinity;
+}
+const without = (value: Wire, key: string) => Object.fromEntries(Object.entries(value).filter(([k]) => k !== key));
+/** What the provider hooks did to one request (`before` is a copy taken before they ran, so an in-place edit shows), when they changed only
+ * what pi-tuck's own hooks change: the reply limit (lowered, or moved between the two fields), the reasoning effort (top level, or the
+ * template's), the keep-alive ping. Undefined for anything else, a raised or removed limit, or an invalid one. */
+function hookChange(before: Wire, after: Wire) {
+	const from = limit(before), to = limit(after);
+	if (from === undefined || to === undefined || to > from) return undefined;
+	for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+		if (CAPS.includes(key) || key === "reasoning_effort" || key === "sse_ping_interval" || isDeepStrictEqual(before[key], after[key])) continue;
+		const a = before[key], b = after[key];
+		if (key === "chat_template_kwargs" && isWire(a) && isWire(b) && isDeepStrictEqual(without(a, "reasoning_effort"), without(b, "reasoning_effort"))) continue;
+		return undefined;
+	}
+	return { limit: to, lowered: to < from, fixed: [CAPS.filter(f => after[f] !== undefined), after.reasoning_effort, after.chat_template_kwargs, after.sse_ping_interval] };
+}
+type Change = NonNullable<ReturnType<typeof hookChange>>;
+/** The cut request's hooks did what the original's did: the same fields and values, and a limit no higher than the original's if the hooks
+ * lowered that one. A limit from Pi's clamp alone may be higher: the shorter request leaves more room. */
+const sameChange = (original: Change, cut: Change) => isDeepStrictEqual(original.fixed, cut.fixed) && (!original.lowered || cut.limit <= original.limit);
+const ok = (status: number) => status >= 200 && status < 300;
 
 /**
  * Wraps Chat Completions streaming. A request is touched only when the compactor arms it and its server has shown the mark in this Pi
- * process or sent progress reports on this branch before: then it asks for progress reports (`return_progress`, a JSON boolean, on a streamed request only), holds the stream's events
- * until the first report, and if `decide` returns a cut request, stops this one and sends that instead. Every other request goes to
- * `native` unchanged, with the same options, and its stream is returned as is; the wrapper only watches its raw events for the mark.
+ * process or sent progress reports on this branch before: then it asks for progress reports (`return_progress`, a JSON boolean, on a
+ * streamed request only) and holds the stream's events until the first report. A cut is chosen only on the observed callback order of
+ * this request: the payload hook finished and added the field, then a 2xx response, then a report with no output. Then this request is
+ * stopped and, once it has closed, the cut request is sent; the compactor installs the cut only when that request's server answers 2xx.
+ * Every other request goes to `native` unchanged, with the same options, and its stream is returned as is; the wrapper only watches its
+ * raw events for the mark.
  */
 export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, mark?: (model: Model<Api>) => void) {
 	// The mark is held per provider/model for the process: whether the field is safe is a property of the server. A server that rejected
@@ -99,25 +145,39 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 	const marked = new Set<string>(), rejected = new Set<string>();
 	return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
 		const key = `${model.provider}/${model.id}`;
+		let record = mark;
 		const watch = async (event: unknown, actual: Model<Api>) => {
 			if (!marked.has(key) && serverTimings(event)) {
 				marked.add(key);
 				// Saved on the branch, so a resumed process arms its first request: otherwise that request, the likeliest cold one, never asks.
-				try { mark?.(actual); } catch { /* recording is best effort */ }
+				try { record?.(actual); } catch { /* recording is best effort */ }
 			}
 			await options?.onProviderStreamEvent?.(event, actual);
 		};
 		let armed: ColdArm | undefined;
-		try { armed = arm(model, context); } catch { armed = undefined; }
+		try { armed = arm(model, context, options?.sessionId); } catch { armed = undefined; }
 		if (armed && (rejected.has(key) || !(marked.has(key) || armed.saved))) armed = undefined;
 		if (!armed) return native(model, context, { ...options, onProviderStreamEvent: watch });
 		const cold = armed;
+		if (cold.mark) record = () => cold.mark!();
+		const live = () => { try { return !cold.live || cold.live(); } catch { return false; } };
 		const output = createAssistantMessageEventStream();
+		let ended = false;
+		const end = (reason?: "aborted" | "error", message?: string) => {
+			if (ended) return;
+			ended = true;
+			if (reason) output.push({ type: "error", reason, error: {
+				role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
+				content: [], stopReason: reason, errorMessage: message,
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			} });
+			output.end();
+		};
 		void (async () => {
 			const stop = new AbortController();
 			const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
 			const held: AssistantMessageEvent[] = [];
-			let decided = false, asked = false, reported = false, cut: TranscriptContext | undefined;
+			let decided = false, asked = false, answered = false, reported = false, cut: TranscriptContext | undefined, change: Change | undefined;
 			const release = () => {
 				if (decided) return;
 				decided = true; clearTimeout(timer);
@@ -126,28 +186,58 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 			};
 			const timer = setTimeout(release, COLD_REPORT_MS);
 			timer.unref?.();
+			// Once a cut is chosen, the stopped request has no rights left: none of its events reach Pi, and it records nothing. The caller's
+			// cancel ends the attempt at once; a stopped request that does not close ends it at COLD_DRAIN_MS. Either way no cut request is sent.
+			let deadline: ReturnType<typeof setTimeout> | undefined;
+			const cancelled = () => end("aborted", "pi-tuck: cancelled while a cold-cache cut was being prepared; nothing was saved");
+			const settle = () => { clearTimeout(deadline); options?.signal?.removeEventListener("abort", cancelled); };
+			const select = () => {
+				decided = true; clearTimeout(timer);
+				stop.abort();
+				options?.signal?.addEventListener("abort", cancelled, { once: true });
+				deadline = setTimeout(() => end("error", `pi-tuck: the stopped request did not close within ${COLD_DRAIN_MS / 1000} s, so the cold-cache cut was dropped; nothing was saved`), COLD_DRAIN_MS);
+				deadline.unref?.();
+				if (options?.signal?.aborted) cancelled();
+			};
 			const first = native(model, context, {
 				...options, signal,
 				onPayload: async (value, actual) => {
+					const before = structuredClone(value);
 					const payload = (await options?.onPayload?.(value, actual)) ?? value;
-					if (cold.live && !cold.live()) { release(); return payload; }
-					if (!isWire(payload) || payload.stream !== true || payload.continue_final_message !== undefined || "return_progress" in payload) {
+					if (!live() || !isWire(before) || !isWire(payload) || payload.stream !== true || payload.continue_final_message !== undefined || "return_progress" in payload) {
 						release();
+						return payload;
+					}
+					change = hookChange(before, payload);
+					if (!change) {
+						// The hooks rewrote what the arm matched: the request goes out as they made it, and its sample is void.
+						release();
+						try { cold.skip?.(); } catch { /* best effort */ }
 						return payload;
 					}
 					asked = true;
 					return { ...payload, return_progress: true };
 				},
+				onResponse: async (response, actual) => {
+					// Evidence only after the payload hook finished; an error answer (a retried attempt) is none.
+					if (asked && !decided && ok(response.status)) answered = true;
+					await options?.onResponse?.(response, actual);
+				},
 				onProviderStreamEvent: async (event, actual) => {
+					if (cut) return;
 					if (!decided && isWire(event) && isWire(event.prompt_progress)) {
-						if (!reported) { try { cold.report(); } catch { /* recording is best effort */ } }
-						reported = true;
-						const { total, cache } = event.prompt_progress;
-						if (typeof total === "number" && typeof cache === "number") {
-							try { cut = cold.decide({ total, cache }); } catch { cut = undefined; }
+						// Only a report in the observed order, with no output in it, may choose a cut; any other releases this request for good.
+						if (!answered || carriesOutput(event)) release();
+						else {
+							if (!reported) { try { cold.report(); } catch { /* recording is best effort */ } }
+							reported = true;
+							const { total, cache } = event.prompt_progress;
+							if (typeof total === "number" && typeof cache === "number") {
+								try { cut = cold.decide({ total, cache }); } catch { cut = undefined; }
+							}
+							if (cut) return select();
+							release();
 						}
-						if (cut) { decided = true; clearTimeout(timer); stop.abort(); return; }
-						release();
 					} else if (!decided && startsOutput(event)) release();
 					await watch(event, actual);
 				},
@@ -161,20 +251,49 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 				// A server that rejected the field loses the mark for this process, so a retry and later requests go without it.
 				if (asked && !reported && (await first.result()).stopReason === "error") { marked.delete(key); rejected.add(key); }
 				release();
-				output.end();
+				end();
 				return;
 			}
-			for await (const event of native(model, cut, { ...options, onProviderStreamEvent: watch })) output.push(event);
-			output.end();
-		})().catch(error => {
-			const reason = options?.signal?.aborted ? "aborted" : "error";
-			output.push({ type: "error", reason, error: {
-				role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
-				content: [], stopReason: reason, errorMessage: String(error),
-				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-			} });
-			output.end();
-		});
+			settle();
+			if (ended) return;
+			if (options?.signal?.aborted) return cancelled();
+			if (!live()) return end("error", "pi-tuck: the session moved on while a cold-cache cut was being prepared, so the cut was dropped; nothing was saved");
+			const expected = change!;
+			const own = new AbortController();
+			let checked = false, accepted = false, refused = false;
+			const second = native(model, cut, {
+				...options, signal: options?.signal ? AbortSignal.any([options.signal, own.signal]) : own.signal,
+				onPayload: async (value, actual) => {
+					const before = structuredClone(value);
+					const payload = (await options?.onPayload?.(value, actual)) ?? value;
+					if (options?.signal?.aborted) throw new Error("pi-tuck: cancelled before the cold-cache cut's request was sent");
+					const now = isWire(before) && isWire(payload) && payload.stream === true ? hookChange(before, payload) : undefined;
+					if (!now || !sameChange(expected, now)) {
+						rejected.add(key);
+						throw new Error("pi-tuck: a provider hook changed the cold-cache cut's request differently from the original, so the cut was dropped before it was sent; nothing was saved");
+					}
+					if (!live()) throw new Error("pi-tuck: the session moved on before the cold-cache cut's request was sent, so the cut was dropped; nothing was saved");
+					checked = true;
+					return payload;
+				},
+				onResponse: async (response, actual) => {
+					if (checked && !accepted && !refused && !ended && ok(response.status) && !options?.signal?.aborted) {
+						try { accepted = cold.accept?.() === true; } catch { accepted = false; }
+						if (!accepted) { refused = true; rejected.add(key); }
+					}
+					if (accepted || !ok(response.status)) await options?.onResponse?.(response, actual);
+				},
+				onProviderStreamEvent: async (event, actual) => { if (accepted) await watch(event, actual); },
+			});
+			for await (const event of second) {
+				if (ended) continue;
+				if (accepted || event.type === "error") { output.push(event); continue; }
+				// Output from a cut request whose answer was never confirmed: it is not this session's request any more.
+				own.abort();
+				end("error", "pi-tuck: the cold-cache cut was dropped because its request's answer was not confirmed before output; nothing was saved");
+			}
+			end();
+		})().catch(error => end(options?.signal?.aborted ? "aborted" : "error", String(error)));
 		return output;
 	};
 }

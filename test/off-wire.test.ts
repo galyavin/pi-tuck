@@ -31,8 +31,8 @@ async function wired(armSaved: boolean, flipDuringPayload: 'off' | 'on' | undefi
    return res;
   };
   const request = (payload: unknown) => events.before_provider_request![0]!({ payload }, ctx);
-  const stream = coldCutStream(native as never, (m, c) => h.coldArm(m, c), h.coldMark);
-  const result = stream(model, { messages: convertToLlm(messages) } as never, { onPayload: request } as never);
+  const stream = coldCutStream(native as never, (m, c, session) => h.coldArm(m, c, session), h.coldMark);
+  const result = stream(model, { messages: convertToLlm(messages) } as never, { onPayload: request, sessionId: manager.getSessionId() } as never);
   if (flipDuringPayload === 'off') settings.applyOverrides({ compaction: { enabled: false } });
   if (flipDuringPayload === 'on') settings.applyOverrides({ compaction: { enabled: true } });
   const wire = await pending as Record<string, unknown>;

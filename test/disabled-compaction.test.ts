@@ -93,7 +93,7 @@ test('D1: a cold-cache candidate armed while on is dropped once compaction is sw
    const scripted = h.session.agent.streamFunction, armed: boolean[] = []; let n = 0;
    h.session.agent.streamFunction = (m, c, o) => {
     if (++n === 2 && flip) h.settings.applyOverrides({ compaction: { enabled: false } });
-    armed.push(Boolean(h.compactionHandle().coldArm(m as Model<Api>, c as TranscriptContext)));
+    armed.push(Boolean(h.compactionHandle().coldArm(m as Model<Api>, c as TranscriptContext, o?.sessionId)));
     return scripted(m, c, o);
    };
    await h.run();

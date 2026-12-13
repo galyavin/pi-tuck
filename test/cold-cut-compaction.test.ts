@@ -32,9 +32,11 @@ async function cold(options: Options, progress: (measured: number) => { total: n
 		h.observeExtension(pi => pi.on('context_with_system', (_event, c) => { ctx = c; }));
 		h.session.agent.streamFunction = (m, c, o) => {
 			request++;
-			const arm = h.compactionHandle().coldArm(m as Model<Api>, c);
+			const arm = h.compactionHandle().coldArm(m as Model<Api>, c, o?.sessionId);
 			armed.push(Boolean(arm));
 			const cut = arm && request === at ? arm.decide(progress(tokens(c))) : undefined;
+			// The cut request's server answered 2xx: the wrapper's accept.
+			if (cut) expect(arm!.accept!()).toBe(true);
 			sent.push(tokens(cut ?? c));
 			return scripted(m, cut ?? c, o);
 		};
@@ -117,8 +119,8 @@ test('a stream call that does not carry the armed request disarms it', async () 
 		h.session.agent.streamFunction = (m, c, o) => {
 			const handle = h.compactionHandle();
 			// A cache warmer or another caller with a different request first: no arm, and the real request is disarmed too.
-			armed.push(Boolean(handle.coldArm(m as Model<Api>, { messages: c.messages.slice(0, -1) } as TranscriptContext)));
-			armed.push(Boolean(handle.coldArm(m as Model<Api>, c)));
+			armed.push(Boolean(handle.coldArm(m as Model<Api>, { messages: c.messages.slice(0, -1) } as TranscriptContext, o?.sessionId)));
+			armed.push(Boolean(handle.coldArm(m as Model<Api>, c, o?.sessionId)));
 			return scripted(m, c, o);
 		};
 		const r = await h.run();
@@ -136,7 +138,7 @@ test('the first progress report is saved once on the branch, outside the context
 			const scripted = h.session.agent.streamFunction, saved: boolean[] = [], contexts: TranscriptContext[] = [];
 			h.session.agent.streamFunction = (m, c, o) => {
 				contexts.push(c);
-				const arm = h.compactionHandle().coldArm(m as Model<Api>, c);
+				const arm = h.compactionHandle().coldArm(m as Model<Api>, c, o?.sessionId);
 				if (arm) { saved.push(arm.saved); arm.report(); arm.report(); }
 				return scripted(m, c, o);
 			};

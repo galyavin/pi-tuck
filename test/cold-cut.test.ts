@@ -62,6 +62,7 @@ function transport(script: (call: number, payload: Record<string, unknown>, cont
 			const s = script(calls.length, call.payload, ctx);
 			const message: AssistantMessage = { role: 'assistant', content: [], stopReason: 'stop', api: m.api, provider: m.provider, model: m.id, timestamp: 0, usage: usage(ctx.messages.length) };
 			if (s.fail) { message.stopReason = 'error'; message.errorMessage = '400 unknown field'; stream.push({ type: 'error', reason: 'error', error: message }); stream.end(); return; }
+			await options?.onResponse?.({ status: 200, headers: {} }, m); // the adapter's order: payload, response headers, events
 			stream.push({ type: 'start', partial: message });
 			if (s.progress && call.payload.return_progress === true) await options?.onProviderStreamEvent?.({ choices: [{ delta: {} }], prompt_progress: { ...s.progress, processed: 0, time_ms: 1 } }, m);
 			if (options?.signal?.aborted) { const aborted = { ...message, stopReason: 'aborted' as const }; stream.push({ type: 'error', reason: 'aborted', error: aborted }); stream.end(); return; }
@@ -79,8 +80,8 @@ function transport(script: (call: number, payload: Record<string, unknown>, cont
 	};
 	return { calls, native };
 }
-/** An arm as the compactor gives it: `saved` from the branch, `report` counted. */
-const arm = (decide: ColdArm['decide'], saved = false, reports = { n: 0 }): ColdArm => ({ saved, report: () => { reports.n++; }, decide });
+/** An arm as the compactor gives it: `saved` from the branch, `report` counted; it installs every cut whose request is answered. */
+const arm = (decide: ColdArm['decide'], saved = false, reports = { n: 0 }): ColdArm => ({ saved, report: () => { reports.n++; }, decide, accept: () => true });
 const drain = async (stream: AsyncIterable<AssistantMessageEvent>) => { const out: AssistantMessageEvent[] = []; for await (const e of stream) out.push(e); return out; };
 const shape = (events: AssistantMessageEvent[]) => events.map(e => e.type + ('delta' in e ? `:${e.delta}` : ''));
 
@@ -260,6 +261,7 @@ function replaying(events: Record<string, unknown>[]) {
 			const base = { model: m.id, stream: true };
 			call.payload = ((await options?.onPayload?.(base, m)) ?? base) as Record<string, unknown>;
 			const message = { role: 'assistant', content: [], stopReason: 'stop', api: m.api, provider: m.provider, model: m.id, timestamp: 0, usage: usage(1) } as AssistantMessage;
+			await options?.onResponse?.({ status: 200, headers: {} }, m);
 			stream.push({ type: 'start', partial: message });
 			for (const event of events) {
 				if ('prompt_progress' in event && call.payload.return_progress !== true) continue;
