@@ -301,6 +301,11 @@ test('evidence: the cut request installs only on its own 2xx answer; without one
 	}
 });
 
+test('evidence: a 2xx answer for a cut request whose payload hook never ran installs nothing', async () => {
+	const r = await drive([['payload', 'ok', 'cold'], ['ok']]);
+	expect([r.decides, r.accepts, r.calls, r.terminals, r.stop]).toEqual([1, 0, 2, 1, 'error']);
+});
+
 // ---- Deltas: what the provider hooks may change between the two requests. Only the known ones: the reply cap (lowered, or moved between
 // the two fields), the effort mirror, the keep-alive ping.
 
@@ -448,7 +453,7 @@ function provider(h: any, steps: Record<number, Step> = { 2: ask(), 3: answer },
 			if (o.signal?.aborted) { output.push(aborted); output.end(); return; }
 			for await (const e of await original(m, c, o)) output.push(e);
 			output.end();
-		})().catch(() => output.end());
+		})().catch(error => { output.push(failed(`scripted provider: ${String(error)}`)); output.end(); });
 		return output;
 	};
 	return { original, contexts, native };
@@ -585,16 +590,17 @@ test.each(['before', 'after'])('ownership: a cancel %s the cut request\'s answer
 	} finally { await h.cleanup(); }
 });
 
-test('ownership: a cut whose install is not the request that was sent leaves nothing: no pending cut, the same tools, no cut entry', async () => {
+test.each(['user', 'toolResult'])('ownership: a cut whose install is not the request that was sent (a %s message edited in place) leaves nothing: no pending cut, the same tools, no cut entry', async role => {
 	const h = await session();
 	try {
 		const state = stateOf(h);
 		let tools: string[] = [];
 		const p = provider(h, { 2: async (m, c, o) => { tools = h.extension().getActiveTools(); await ask()(m, c, o); },
 			3: async (m, c, o) => {
-				// The cut request as sent differs from what the plan installs (a provider that edited the shared context in place).
-				const last = c.messages.findLast((x: any) => x.role === 'user');
-				if (typeof last.content === 'string') last.content += ' EDITED'; else last.content.push({ type: 'text', text: 'EDITED' });
+				// The cut request as sent differs from what the plan installs (a provider that edited the shared context in place). The
+				// planner's own check catches it; cold-cut-publish.test.ts reaches the last check behind it.
+				const edited = role === 'user' ? c.messages.findLast((x: any) => x.role === 'user') : c.messages.findLast((x: any) => x.role === role);
+				if (typeof edited.content === 'string') edited.content += ' EDITED'; else edited.content.find((b: any) => b.type === 'text').text += ' EDITED';
 				await answer(m, c, o);
 			} });
 		const { accepted } = wrap(h, p.native);
@@ -621,4 +627,33 @@ test('cost: the payload copy and comparison on a 200k-token request take millise
 	expect(r.calls).toBe(2);
 	expect(wrapped).toBeLessThan(1000);
 	expect(arm).toBeLessThan(1000);
+});
+
+test.each([
+	['a second request prepared on the same leaf (a newer generation)', (h: any) => h.session.extensionRunner.emitContext(h.session.messages)],
+	['an entry appended to the branch (a newer leaf)', async (h: any) => { h.extension().appendEntry('l8-test-marker', {}); }],
+] as [string, (h: any) => Promise<unknown>][])('ownership: %s while the request runs: its report chooses nothing', async (_, move) => {
+	const h = await session();
+	try {
+		const p = provider(h, { 2: async (m, _c, o) => {
+			const payload = await o.onPayload({ stream: true }, m); await o.onResponse({ status: 200, headers: {} }, m);
+			expect(payload.return_progress).toBe(true);
+			await move(h);
+			await o.onProviderStreamEvent({ prompt_progress: { total: 80000, cache: 0 } }, m);
+		}, 3: answer });
+		const { accepted } = wrap(h, p.native);
+		const r = await h.run();
+		expect([p.contexts.length, accepted.length, r.cuts, r.last?.stopReason]).toEqual([2, 0, 0, 'stop']);
+	} finally { await h.cleanup(); }
+});
+
+test('ownership: a new session between the cut request\'s payload hook and its answer installs nothing', async () => {
+	const h = await session();
+	try {
+		const p = provider(h, { 2: ask(), 3: async (m, c, o) => { await o.onPayload({ stream: true }, m); await newSession(h)(m, c, o); await o.onResponse({ status: 200, headers: {} }, m); } });
+		const { accepted } = wrap(h, p.native);
+		const r = await h.run();
+		expect(accepted).toEqual([false]);
+		expect([p.contexts.length, r.cuts, persisted(h).filter(isCold).length, r.last?.stopReason]).toEqual([3, 0, 0, 'error']);
+	} finally { await h.cleanup(); }
 });

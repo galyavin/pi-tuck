@@ -163,8 +163,8 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 		const live = () => { try { return !cold.live || cold.live(); } catch { return false; } };
 		const output = createAssistantMessageEventStream();
 		let ended = false;
+		// The first terminal wins: the stream ignores everything pushed after it.
 		const end = (reason?: "aborted" | "error", message?: string) => {
-			if (ended) return;
 			ended = true;
 			if (reason) output.push({ type: "error", reason, error: {
 				role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
