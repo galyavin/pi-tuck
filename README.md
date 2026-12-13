@@ -23,7 +23,7 @@ The median cut took 0.081 s. Pi's compaction took 235 s with a local model writi
 
 Three agents worked for 72 hours on one local model with a 272k window (later 230k): 4,877 requests and 23 cuts. Every agent kept working after every cut. [Case study](docs/case-study-long-run.md)
 
-### Fewer tokens per solved task in long sessions
+### Long-session studies
 
 - In our 97-task long-session study, synthetic timestamps shortened native Pi's reply limits. We cannot tell how much this affected cost or tasks solved. [Study and limitations](benchmark/RESULTS-AGED-STUDIO-2.md).
 - **10 long tasks on a local Qwen server, 1.16.2 against 1.16.1:** about 17% lower token cost per solved task (0.89M against 1.07M priced tokens). Both versions solved all 10 with no run ending at the turn limit, so this compares cost, not quality.
