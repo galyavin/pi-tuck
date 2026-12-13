@@ -442,8 +442,9 @@ const ask = (cache = 0): Step => async (m, _c, o) => {
 };
 /** The cut request: its payload hook, then a 2xx answer. */
 const answer: Step = async (m, _c, o) => { await o.onPayload({ stream: true }, m); await o.onResponse({ status: 200, headers: {} }, m); };
-/** The session's scripted provider behind the wrapper: request 1 shows the mark; `steps[n]` runs before request n's own stream. */
-function provider(h: any, steps: Record<number, Step> = { 2: ask(), 3: answer }, mark = true) {
+/** The session's scripted provider behind the wrapper: request 1 shows the mark; `steps[n]` runs before request n's own stream. `input`, when
+ * given, is the prompt size each reply reports (the scripted server reports none, so nothing is learned from it). */
+function provider(h: any, steps: Record<number, Step> = { 2: ask(), 3: answer }, mark = true, input?: number) {
 	const original = h.session.agent.streamFunction, contexts: any[] = [];
 	const native = (m: any, c: any, o: any) => {
 		const num = contexts.push(c), output = createAssistantMessageEventStream();
@@ -451,7 +452,10 @@ function provider(h: any, steps: Record<number, Step> = { 2: ask(), 3: answer },
 			if (num === 1 && mark) await o?.onProviderStreamEvent?.({ timings: { prompt_n: 1, cache_n: 1 } }, m);
 			await steps[num]?.(m, c, o);
 			if (o.signal?.aborted) { output.push(aborted); output.end(); return; }
-			for await (const e of await original(m, c, o)) output.push(e);
+			for await (const e of await original(m, c, o)) {
+				if (input !== undefined && e.type === 'done') e.message.usage = { ...e.message.usage, input };
+				output.push(e);
+			}
 			output.end();
 		})().catch(error => { output.push(failed(`scripted provider: ${String(error)}`)); output.end(); });
 		return output;
@@ -481,12 +485,12 @@ const progressEntries = (h: any) => h.manager.getEntries().filter((e: any) => e.
 test('ownership: a stale attempt of an earlier request in the same run cannot skip, report, mark, decide or install for the next one', async () => {
 	// Control: the same run without the stale calls, for the counts the stale calls could move.
 	const control = await session();
-	let controlRatios: number, controlEntries: number;
+	let controlRatios: number[], controlEntries: number;
 	try {
-		const p = provider(control, { 2: ask(80000) }), state = stateOf(control);
+		const p = provider(control, { 2: ask(80000) }, true, 30000), state = stateOf(control);
 		wrap(control, p.native);
 		await control.run();
-		controlRatios = state().calibrationWindow.length;
+		controlRatios = state().calibrationWindow;
 		controlEntries = progressEntries(control);
 	} finally { await control.cleanup(); }
 	const h = await session();
@@ -499,7 +503,7 @@ test('ownership: a stale attempt of an earlier request in the same run cannot sk
 			a.skip?.(); a.report(); a.mark?.();
 			stale = { decided: a.decide({ total: 80000, cache: 0 }), accepted: a.accept?.(), live: a.live?.() };
 			await ask(80000)(m, c, o);
-		} });
+		} }, true, 30000);
 		const { arms } = wrap(h, p.native);
 		const first = h.session.agent.streamFunction;
 		h.session.agent.streamFunction = (m: any, c: any, o: any) => { const s = first(m, c, o); if (arms.length === 1) stale = arms[0]; return s; };
@@ -508,7 +512,8 @@ test('ownership: a stale attempt of an earlier request in the same run cannot sk
 		expect(arms[1], 'request 2 is still armed after it').toBeDefined();
 		expect(stale).toEqual({ decided: undefined, accepted: false, live: false });
 		expect([r.cuts, r.faults.length]).toEqual([0, 0]);
-		expect(state().calibrationWindow.length).toBe(controlRatios);
+		expect(controlRatios.length, 'the control learns from every reply, request 2 included').toBeGreaterThan(2);
+		expect(state().calibrationWindow).toEqual(controlRatios);
 		expect(progressEntries(h)).toBe(controlEntries);
 	} finally { await h.cleanup(); }
 });
@@ -655,5 +660,33 @@ test('ownership: a new session between the cut request\'s payload hook and its a
 		const r = await h.run();
 		expect(accepted).toEqual([false]);
 		expect([p.contexts.length, r.cuts, persisted(h).filter(isCold).length, r.last?.stopReason]).toEqual([3, 0, 0, 'error']);
+	} finally { await h.cleanup(); }
+});
+
+test('ownership: a new session after the drain closed but before the cut request\'s payload hook finished stops that request unsent', async () => {
+	const h = await session();
+	try {
+		const p = provider(h, { 2: ask(), 3: async (m, c, o) => { await newSession(h)(m, c, o); await o.onPayload({ stream: true }, m); await o.onResponse({ status: 200, headers: {} }, m); } });
+		const { accepted } = wrap(h, p.native);
+		const r = await h.run();
+		expect(accepted, 'the request never reaches its answer').toEqual([]);
+		expect([p.contexts.length, r.cuts, persisted(h).filter(isCold).length, r.last?.stopReason]).toEqual([3, 0, 0, 'error']);
+		expect(r.last?.errorMessage).toContain('the session moved on before the cold-cache cut\'s request was sent');
+	} finally { await h.cleanup(); }
+});
+
+test('ownership: a run that settles and a new one admitted on the same leaf, before any new request: the old run\'s report chooses nothing', async () => {
+	const h = await session();
+	try {
+		const p = provider(h, { 2: async (m, _c, o) => {
+			const payload = await o.onPayload({ stream: true }, m); await o.onResponse({ status: 200, headers: {} }, m);
+			expect(payload.return_progress).toBe(true);
+			await h.session.extensionRunner.emit({ type: 'agent_settled', aborted: false } as any);
+			await h.session.extensionRunner.emit({ type: 'agent_start' });
+			await o.onProviderStreamEvent({ prompt_progress: { total: 80000, cache: 0 } }, m);
+		}, 3: answer });
+		const { accepted } = wrap(h, p.native);
+		const r = await h.run();
+		expect([p.contexts.length, accepted.length, r.cuts, persisted(h).filter(isCold).length]).toEqual([2, 0, 0, 0]);
 	} finally { await h.cleanup(); }
 });

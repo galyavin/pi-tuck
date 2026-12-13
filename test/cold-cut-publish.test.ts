@@ -14,12 +14,12 @@ vi.mock('@earendil-works/pi-coding-agent', async original => {
 });
 
 test('publish: an install that converts to something other than the sent request fails the run before anything is saved', async () => {
-	const h = await harness({ at: 'tool', host: 100, systemTokens: 800, fresh: 2000, keepRecent: 2000, complete: 80000, persist: true,
+	const h = await harness({ at: 'tool', host: 100, systemTokens: 800, fresh: 2000, keepRecent: 2000, complete: 80000, persist: true, liveTools: true,
 		limits: { contextWindow: 131072, maxTokens: 16384 }, reserveTokens: 16384, cutAtDefault: true, modelApi: 'openai-completions',
 		lean: { kept: 3000, growth: 0, replies: 9, cached: true }, compaction: { requestReserve: undefined, cacheSensitiveModels: ['openai-codex/gpt-6.1-sol'] } } as any);
 	try {
 		const original = h.session.agent.streamFunction, accepted: boolean[] = [];
-		let n = 0, tools: string[] = [];
+		let n = 0, tools: string[] = [], toolsAtFailure: string[] = [];
 		const native = (m: any, c: any, o: any) => {
 			const num = ++n, out = createAssistantMessageEventStream();
 			void (async () => {
@@ -33,6 +33,7 @@ test('publish: an install that converts to something other than the sent request
 					await o.onPayload({ stream: true }, m);
 					altered.on = true;
 					try { await o.onResponse({ status: 200, headers: {} }, m); } finally { altered.on = false; }
+					toolsAtFailure = h.extension().getActiveTools();
 				}
 				if (o.signal.aborted) { out.push({ type: 'error', reason: 'aborted', error: { role: 'assistant', stopReason: 'aborted', content: [] } } as any); out.end(); return; }
 				for await (const e of await original(m, c, o)) out.push(e);
@@ -50,6 +51,8 @@ test('publish: an install that converts to something other than the sent request
 		expect(accepted).toEqual([false]);
 		expect(r.faults.join('\n')).toContain('cold-cache cut not installed: the installed cut is not the request that was sent');
 		expect([r.aborts, saved.filter(e => e.type === 'compaction' && e.details?.diagnosticReceipt?.reason === COLD_CUT_REASON).length]).toEqual([1, 0]);
+		// The tools the failed install staged are gone at once, not only at the next settle.
+		expect(toolsAtFailure).toEqual(tools);
 		expect(h.extension().getActiveTools()).toEqual(tools);
 	} finally { await h.cleanup(); }
 });

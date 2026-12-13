@@ -1482,7 +1482,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
     // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (lean.ts). On a free model W is 0. The plan is
     // private: nothing is installed until the cut request's server answers (coldPublish).
-    type ColdPlan = { install: () => Messages; previousClips: ReadonlyMap<string, Clip>; cutTokens: number; sent: ReturnType<typeof convertToLlm>; request: TranscriptContext };
+    type ColdPlan = { install: () => Messages; cutTokens: number; sent: ReturnType<typeof convertToLlm>; request: TranscriptContext };
     const coldPlan = (candidate: ColdCandidate, total: number, cache: number): ColdPlan | undefined => {
         const { ctx, messages, tokens } = candidate;
         const inputs = leanInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
@@ -1502,7 +1502,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const cutTokens = reducedTokens(request);
             observeBudget(cutTokens, ctx);
             const sent = convertToLlm(request);
-            return { install: () => commit(decision, false, COLD_CUT_REASON), previousClips, cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
+            return { install: () => commit(decision, false, COLD_CUT_REASON), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
         } catch (error) { restoreClips(previousClips); throw error; }
     };
     // The cut request's server answered: install the plan as the pending cut atBoundary saves, if what it installs is the request that was
@@ -1511,17 +1511,15 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // The summary message's timestamp is when its entry was made (planned, then installed); it is not part of the request.
     const untimed = (messages: ReturnType<typeof convertToLlm>) => messages.map(({ timestamp: _, ...message }) => message);
     const coldPublish = (candidate: ColdCandidate, plan: ColdPlan) => {
-        const { ctx } = candidate, tools = pi.getActiveTools(), proposal = proposalId;
+        const { ctx } = candidate, proposal = proposalId;
         let installed: Messages;
         try {
             installed = plan.install();
             if (!isDeepStrictEqual(untimed(convertToLlm(installed)), untimed(plan.sent))) throw new Error("the installed cut is not the request that was sent");
         } catch (error) {
+            // fail() clears the run (its clips included) and ends it; the next run starts clean and stages its tools in before_agent_start.
             proposalId = proposal;
             fail(new Error(`cold-cache cut not installed: ${error instanceof Error ? error.message : String(error)}`), ctx);
-            restoreClips(plan.previousClips);
-            const now = pi.getActiveTools();
-            if (now.length !== tools.length || now.some((name, i) => name !== tools[i])) pi.setActiveTools(tools);
             return false;
         }
         calibration.estimatedTokens = corrected(plan.cutTokens, ctx);
