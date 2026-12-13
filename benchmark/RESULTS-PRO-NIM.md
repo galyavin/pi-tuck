@@ -1,5 +1,7 @@
 # Results: pi-tuck against Pi's compaction on SWE-bench Pro, hosted Nemotron (S2-NIM)
 
+> **Scope note · 2026-12-13 UTC.** This study used a 32,768-token window and set a maximum of 16,384 tokens per reply for both arms. Both used Pi 1.4.0’s default compaction settings (16,384 reserved, 20,000 kept recent). Pi also holds back 4,096 tokens when it calculates reply room. Native Pi hit the length limit 101 times across 97 tasks, including the final reply on all 97. With pi-tuck, 11 replies hit the limit across 6 tasks, including the final reply on 2. We reconstructed native Pi’s limits from session logs. Of its 101 length stops, 99 were below the configured maximum and 40 had an estimated limit of one token. We kept all 300 pairs. We cannot tell how more reply room would have changed the scores.
+
 Plan: [`PREREG-S2-NIM.md`](PREREG-S2-NIM.md), registered 2026-11-15 before the first task, with Amendments 1 to 24. The registered readout ran once, on 2026-11-19 at 18:50, at 300 graded pairs (Amendment 22). **Verdict: all three registered bars met.** "Better than Pi's compaction" was reported with no bar, and its lower bound is above 0.
 
 ## Setup

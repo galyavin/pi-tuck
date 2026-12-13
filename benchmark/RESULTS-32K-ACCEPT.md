@@ -1,5 +1,7 @@
 # 32k suite: acceptance test of the oversize-result fix (arm C)
 
+> **Note · 2026-12-13 UTC.** The session logs are unavailable. The surviving request sizes cannot establish what reply limits applied or whether timestamps affected them. We retain the original scores. As corrected below, arm C missed the acceptance test by one task and ran at a different time from the other arms.
+
 **Corrected on 2026-11-01, after this file was first written and published.** The first version reported 0 dead tasks and a pass. The counter (`analysis/w32_stats.py`) matched only one of the two notices pi-tuck uses to refuse a run, so it missed one task: t03 task 24, refused at its prompt (0.02 s, 1 turn) with the notice "The request needs a cut and Pi has none to make (Nothing to compact (session too small))". That task is dead by the definition fixed before any arm C result. **Part 1 of the bar fails by one task, and arm C does not meet the acceptance test as pre-registered.** Part 2 and the readouts are unchanged except where marked. The counter now matches both notices; no other arm's or run's count changes (the second notice appears only in arm C's t03 and in the Pi-defaults check). See `DEVIATIONS.md`, entry of 2026-11-01 18:47.
 
 Written 2026-11-01, after all five chains of arm C finished. The test, its pass bar and the definition of a dead task were fixed in `PREREG-32K.md` (addendum of 2026-10-31 13:25 and definition of 14:55) before any arm C result existed. Nothing in the bar changed.
@@ -57,4 +59,4 @@ C takes 14.6 more turns per task than A (95% upper bound +18.0); among tasks bot
 - **The other subsets** in the output of `analysis/w32_stats.py` (in A only, in C only, in both, before and after a chain's first refusal) are descriptive; the "before the chain's first refusal" and "from the first refusal on" rows were added after t01 and t02 were read.
 - One model, one window (32,768), five chains of 30 SWE-bench Verified tasks.
 
-Reproduce: `runs/.venv/bin/python analysis/w32_accept.py runs/live32` (the run folders are kept outside git).
+Historical reproduction command: `runs/.venv/bin/python analysis/w32_accept.py runs/live32`. The run logs it requires are no longer available.
