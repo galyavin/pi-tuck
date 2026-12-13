@@ -19,12 +19,14 @@ test('publish: an install that converts to something other than the sent request
 		lean: { kept: 3000, growth: 0, replies: 9, cached: true }, compaction: { requestReserve: undefined, cacheSensitiveModels: ['openai-codex/gpt-6.1-sol'] } } as any);
 	try {
 		const original = h.session.agent.streamFunction, accepted: boolean[] = [];
-		let n = 0, tools: string[] = [], toolsAtFailure: string[] = [];
+		let n = 0, tools: string[] = [], toolsAtFailure: string[] = [], later: unknown[] = [];
 		const native = (m: any, c: any, o: any) => {
 			const num = ++n, out = createAssistantMessageEventStream();
 			void (async () => {
 				if (num === 1) await o.onProviderStreamEvent({ timings: { prompt_n: 1, cache_n: 1 } }, m);
 				if (num === 2) {
+					// The recall tool is off before the cut (a request without it); the cut's commit stages it.
+					h.extension().setActiveTools(h.extension().getActiveTools().filter((t: string) => t !== 'tuck_recall'));
 					tools = h.extension().getActiveTools();
 					const p = await o.onPayload({ stream: true }, m); await o.onResponse({ status: 200, headers: {} }, m);
 					if (p.return_progress) await o.onProviderStreamEvent({ prompt_progress: { total: 80000, cache: 0 } }, m);
@@ -35,6 +37,7 @@ test('publish: an install that converts to something other than the sent request
 					try { await o.onResponse({ status: 200, headers: {} }, m); } finally { altered.on = false; }
 					toolsAtFailure = h.extension().getActiveTools();
 				}
+				if (num > 3) later.push((await o.onPayload({ stream: true }, m))?.return_progress);
 				if (o.signal.aborted) { out.push({ type: 'error', reason: 'aborted', error: { role: 'assistant', stopReason: 'aborted', content: [] } } as any); out.end(); return; }
 				for await (const e of await original(m, c, o)) out.push(e);
 				out.end();
@@ -44,7 +47,7 @@ test('publish: an install that converts to something other than the sent request
 		const arm = h.compactionHandle().coldArm;
 		h.session.agent.streamFunction = coldCutStream(native as any, (m, c, s) => {
 			const a = arm(m, c, s);
-			return a && { ...a, accept: () => { const ok = a.accept!(); accepted.push(ok); return ok; } };
+			return a && { ...a, accept: () => { let ok = false; try { ok = a.accept!(); return ok; } finally { accepted.push(ok); } } };
 		}, h.compactionHandle().coldMark);
 		const r = await h.run();
 		const saved = readFileSync(h.manager.getSessionFile()!, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -52,7 +55,13 @@ test('publish: an install that converts to something other than the sent request
 		expect(r.faults.join('\n')).toContain('cold-cache cut not installed: the installed cut is not the request that was sent');
 		expect([r.aborts, saved.filter(e => e.type === 'compaction' && e.details?.diagnosticReceipt?.reason === COLD_CUT_REASON).length]).toEqual([1, 0]);
 		// The tools the failed install staged are gone at once, not only at the next settle.
+		expect(tools).not.toContain('tuck_recall');
+		// Checked when the install fails. Later, the run's own end re-syncs the history tools as it does after any run.
 		expect(toolsAtFailure).toEqual(tools);
-		expect(h.extension().getActiveTools()).toEqual(tools);
+		// A failed install turns the field off for this model in this process: the next run's request does not ask.
+		const armed = n;
+		await h.run();
+		expect(n).toBeGreaterThan(armed);
+		expect(later.every(x => x === undefined), JSON.stringify(later)).toBe(true);
 	} finally { await h.cleanup(); }
 });

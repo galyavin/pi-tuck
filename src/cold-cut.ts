@@ -83,7 +83,8 @@ export const COLD_DRAIN_MS = 5_000;
  * request closes and before the cut request is sent: false (compaction switched off, the host inactive, another request or run) releases
  * the stream and leaves the payload unchanged, or drops the cut. `skip`: the provider hooks changed the request beyond the known fields,
  * so it goes out as they made it and its calibration sample no longer matches. `accept`: the cut request's server answered 2xx; true once
- * the cut is installed. Without it, a cut request is never trusted. `mark`, when given, records the server's mark for this request.
+ * the cut is installed, false when the attempt is no longer current; it throws when the install failed. Without it, a cut request is
+ * never trusted. `mark`, when given, records the server's mark for this request.
  */
 export interface ColdArm {
 	saved: boolean; live?(): boolean; report(): void; decide(progress: { total: number; cache: number }): TranscriptContext | undefined;
@@ -129,6 +130,11 @@ type Change = NonNullable<ReturnType<typeof hookChange>>;
  * lowered that one. A limit from Pi's clamp alone may be higher: the shorter request leaves more room. */
 const sameChange = (original: Change, cut: Change) => isDeepStrictEqual(original.fixed, cut.fixed) && (!original.lowered || cut.limit <= original.limit);
 const ok = (status: number) => status >= 200 && status < 300;
+/** A body as it goes on the wire (JSON): symbol keys (TypeBox's), functions and undefined values are not sent, so they are not compared.
+ * Undefined when the body cannot be serialized. */
+const onWire = (value: unknown): Wire | undefined => {
+	try { const copy: unknown = JSON.parse(JSON.stringify(value)); return isWire(copy) ? copy : undefined; } catch { return undefined; }
+};
 
 /**
  * Wraps Chat Completions streaming. A request is touched only when the compactor arms it and its server has shown the mark in this Pi
@@ -177,7 +183,7 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 			const stop = new AbortController();
 			const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
 			const held: AssistantMessageEvent[] = [];
-			let decided = false, asked = false, answered = false, reported = false, cut: TranscriptContext | undefined, change: Change | undefined;
+			let decided = false, asked = false, answered = false, reported = false, progressed = false, cut: TranscriptContext | undefined, change: Change | undefined;
 			const release = () => {
 				if (decided) return;
 				decided = true; clearTimeout(timer);
@@ -202,13 +208,15 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 			const first = native(model, context, {
 				...options, signal,
 				onPayload: async (value, actual) => {
-					const before = structuredClone(value);
+					const before = onWire(value);
 					const payload = (await options?.onPayload?.(value, actual)) ?? value;
-					if (!live() || !isWire(before) || !isWire(payload) || payload.stream !== true || payload.continue_final_message !== undefined || "return_progress" in payload) {
+					const after = isWire(payload) ? onWire(payload) : undefined;
+					// A body that cannot be compared on the wire goes out as the hooks made it; its sample still matches.
+					if (!live() || !before || !after || !isWire(payload) || payload.stream !== true || payload.continue_final_message !== undefined || "return_progress" in payload) {
 						release();
 						return payload;
 					}
-					change = hookChange(before, payload);
+					change = hookChange(before, after);
 					if (!change) {
 						// The hooks rewrote what the arm matched: the request goes out as they made it, and its sample is void.
 						release();
@@ -225,6 +233,8 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 				},
 				onProviderStreamEvent: async (event, actual) => {
 					if (cut) return;
+					// Any report, in order or not, shows the server took the field.
+					if (isWire(event) && isWire(event.prompt_progress)) progressed = true;
 					if (!decided && isWire(event) && isWire(event.prompt_progress)) {
 						// Only a report in the observed order, with no output in it, may choose a cut; any other releases this request for good.
 						if (!answered || carriesOutput(event)) release();
@@ -249,7 +259,7 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 			}
 			if (!cut) {
 				// A server that rejected the field loses the mark for this process, so a retry and later requests go without it.
-				if (asked && !reported && (await first.result()).stopReason === "error") { marked.delete(key); rejected.add(key); }
+				if (asked && !progressed && (await first.result()).stopReason === "error") { marked.delete(key); rejected.add(key); }
 				release();
 				end();
 				return;
@@ -264,10 +274,11 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 			const second = native(model, cut, {
 				...options, signal: options?.signal ? AbortSignal.any([options.signal, own.signal]) : own.signal,
 				onPayload: async (value, actual) => {
-					const before = structuredClone(value);
+					const before = onWire(value);
 					const payload = (await options?.onPayload?.(value, actual)) ?? value;
 					if (options?.signal?.aborted) throw new Error("pi-tuck: cancelled before the cold-cache cut's request was sent");
-					const now = isWire(before) && isWire(payload) && payload.stream === true ? hookChange(before, payload) : undefined;
+					const after = isWire(payload) && payload.stream === true ? onWire(payload) : undefined;
+					const now = before && after ? hookChange(before, after) : undefined;
 					if (!now || !sameChange(expected, now)) {
 						rejected.add(key);
 						throw new Error("pi-tuck: a provider hook changed the cold-cache cut's request differently from the original, so the cut was dropped before it was sent; nothing was saved");
@@ -278,8 +289,9 @@ export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, m
 				},
 				onResponse: async (response, actual) => {
 					if (checked && !accepted && !refused && !ended && ok(response.status) && !options?.signal?.aborted) {
-						try { accepted = cold.accept?.() === true; } catch { accepted = false; }
-						if (!accepted) { refused = true; rejected.add(key); }
+						// false: the attempt is no longer this session's (nothing is wrong with the server); a throw: the install failed.
+						try { accepted = cold.accept?.() === true; } catch { accepted = false; rejected.add(key); }
+						if (!accepted) refused = true;
 					}
 					if (accepted || !ok(response.status)) await options?.onResponse?.(response, actual);
 				},

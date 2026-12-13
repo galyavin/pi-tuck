@@ -224,7 +224,7 @@ const failed = (message: string) => ({ type: 'error', reason: 'error', error: { 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 /** One wrapped request. `ops[n]` scripts the n-th provider call (the original, then the cut request); `hook` is the caller's payload hook. */
-async function drive(ops: Op[][], { hook, body }: { hook?: (payload: any, call: number) => any; body?: Record<string, unknown> } = {}) {
+async function drive(ops: Op[][], { hook, body, make }: { hook?: (payload: any, call: number) => any; body?: Record<string, unknown>; make?: () => any } = {}) {
 	const sent: any[] = [], forwarded: unknown[] = [], responses: number[] = [];
 	let calls = 0, decides = 0, reports = 0, accepts = 0, skips = 0;
 	const arm: ColdArm = { saved: true, report: () => { reports++; }, skip: () => { skips++; },
@@ -232,7 +232,7 @@ async function drive(ops: Op[][], { hook, body }: { hook?: (payload: any, call: 
 	const native = (m: any, _c: any, o: any) => {
 		const call = ++calls, out = createAssistantMessageEventStream();
 		void (async () => {
-			let payload: any = structuredClone(body ?? { model: 'm', stream: true, messages: [{ role: 'user', content: 'q' }], max_completion_tokens: 16384 });
+			let payload: any = make ? make() : structuredClone(body ?? { model: 'm', stream: true, messages: [{ role: 'user', content: 'q' }], max_completion_tokens: 16384 });
 			try {
 				for (const op of ops[call - 1] ?? ['payload', 'ok']) {
 					if (o.signal?.aborted) break;
@@ -258,6 +258,75 @@ async function drive(ops: Op[][], { hook, body }: { hook?: (payload: any, call: 
 		text: last?.type === 'done' ? last.message.content[0]?.text : undefined };
 }
 const cutOps = (...first: Op[]) => [first, ['payload', 'ok'] as Op[]];
+
+// What goes on the wire is compared, not the objects: Pi's tool schemas carry TypeBox symbol keys, and a body may hold a function.
+const KIND = Symbol.for('TypeBox.Kind');
+function setCapLater(cap: number) { return (p: any) => ({ ...p, max_completion_tokens: cap }); }
+const withSchema = () => ({ model: 'm', stream: true, messages: [], max_completion_tokens: 16384,
+	tools: [{ type: 'function', function: { name: 'read', parameters: { [KIND]: 'Object', type: 'object', properties: { path: { [KIND]: 'String', type: 'string' } } } } }] });
+test.each([
+	['symbol-keyed tool schemas and no hook', withSchema, undefined],
+	['symbol-keyed tool schemas and a hook that lowers the cap', withSchema, setCapLater(4096)],
+	['a function in the body', () => ({ model: 'm', stream: true, messages: [], max_completion_tokens: 16384, onChunk: () => 1 }), undefined],
+] as [string, () => any, ((p: any) => any) | undefined][])('wire: a body with %s still cuts; nothing is skipped', async (_, make, hook) => {
+	const r = await drive(cutOps('payload', 'ok', 'cold'), { make, hook });
+	expect(r.sent[0].return_progress).toBe(true);
+	expect([r.skips, r.decides, r.accepts, r.calls, r.stop, r.text]).toEqual([0, 1, 1, 2, 'stop', 'call 2']);
+});
+
+test('wire: a body that cannot be serialized goes out as the hooks made it, with its sample kept (no skip)', async () => {
+	const make = () => ({ model: 'm', stream: true, messages: [], max_completion_tokens: 16384, seed: 1n });
+	const r = await drive(cutOps('payload', 'ok', 'cold'), { make });
+	expect(r.sent[0]).not.toHaveProperty('return_progress');
+	expect([r.skips, r.decides, r.calls, r.stop, r.text]).toEqual([0, 0, 1, 'stop', 'call 1']);
+});
+
+// The field is dropped for the process only when the server never sent a report: a report out of order or with output still shows the
+// server took the field.
+test.each([
+	['a report that carries output', ['payload', 'ok', 'combined']],
+	['a report before the answer', ['payload', 'cold', 'ok']],
+] as [string, Op[]][])('rejection: %s, then a stream error, keeps the field for the next request', async (_, ops) => {
+	const sent: any[] = [];
+	let calls = 0;
+	const arm = (): ColdArm => ({ saved: true, report: () => {}, decide: () => undefined });
+	const native = (m: any, _c: any, o: any) => {
+		const call = ++calls, out = createAssistantMessageEventStream();
+		void (async () => {
+			for (const op of call === 1 ? ops : ['payload'] as Op[]) {
+				if (op === 'payload') { const body = { model: 'm', stream: true, messages: [] }; sent.push((await o.onPayload?.(body, m)) ?? body); }
+				else if (op === 'ok') await o.onResponse?.({ status: 200, headers: {} }, m);
+				else await o.onProviderStreamEvent?.(op === 'cold' ? COLD : { ...TEXT, prompt_progress: COLD.prompt_progress }, m);
+			}
+			out.push(call === 1 ? failed('stream broke') : done(`call ${call}`)); out.end();
+		})();
+		return out;
+	};
+	const stream = coldCutStream(native as any, arm);
+	for (let i = 0; i < 2; i++) for await (const _e of stream({ provider: 'p', id: 'm', api: 'openai-completions' } as any, { messages: [] } as any, {} as any)) { /* drain */ }
+	expect(sent.map(p => p.return_progress)).toEqual([true, true]);
+});
+
+test('rejection: a cut whose install failed turns the field off for this model in this process', async () => {
+	const sent: any[] = [];
+	let calls = 0;
+	const arm = (): ColdArm => ({ saved: true, report: () => {}, decide: () => ({ messages: [] } as any), accept: () => { throw new Error('install failed'); } });
+	const native = (m: any, _c: any, o: any) => {
+		const call = ++calls, out = createAssistantMessageEventStream();
+		void (async () => {
+			const body = { model: 'm', stream: true, messages: [] };
+			sent.push((await o.onPayload?.(body, m)) ?? body);
+			await o.onResponse?.({ status: 200, headers: {} }, m);
+			if (call === 1) await o.onProviderStreamEvent?.(COLD, m);
+			out.push(o.signal?.aborted ? aborted : done(`call ${call}`)); out.end();
+		})();
+		return out;
+	};
+	const stream = coldCutStream(native as any, arm);
+	for (let i = 0; i < 2; i++) for await (const _e of stream({ provider: 'p', id: 'm', api: 'openai-completions' } as any, { messages: [] } as any, {} as any)) { /* drain */ }
+	expect(calls).toBe(3);
+	expect(sent.map(p => p.return_progress)).toEqual([true, undefined, undefined]);
+});
 
 test('evidence: payload hook done and the field added, then a 2xx answer, then a clean report: the cut request is sent and installed', async () => {
 	const r = await drive(cutOps('payload', 'ok', 'cold'));
@@ -470,7 +539,7 @@ function wrap(h: any, native: any, arm?: (m: any, c: any, s?: string) => ColdArm
 		arms.push(a);
 		if (!a?.accept) return a;
 		const own = a.accept;
-		return { ...a, accept: () => { const ok = own(); accepted.push(ok); return ok; } };
+		return { ...a, accept: () => { let ok = false; try { ok = own(); return ok; } finally { accepted.push(ok); } } };
 	}, h.compactionHandle().coldMark);
 	return { arms, accepted };
 }
@@ -596,17 +665,23 @@ test.each(['before', 'after'])('ownership: a cancel %s the cut request\'s answer
 });
 
 test.each(['user', 'toolResult'])('ownership: a cut whose install is not the request that was sent (a %s message edited in place) leaves nothing: no pending cut, the same tools, no cut entry', async role => {
-	const h = await session();
+	const h = await session({ liveTools: true });
 	try {
 		const state = stateOf(h);
-		let tools: string[] = [];
-		const p = provider(h, { 2: async (m, c, o) => { tools = h.extension().getActiveTools(); await ask()(m, c, o); },
+		let tools: string[] = [], toolsAtFailure: string[] = [];
+		const p = provider(h, { 2: async (m, c, o) => {
+				// The recall tool is off before the cut; the cut's commit stages it.
+				h.extension().setActiveTools(h.extension().getActiveTools().filter((t: string) => t !== 'tuck_recall'));
+				tools = h.extension().getActiveTools();
+				await ask()(m, c, o);
+			},
 			3: async (m, c, o) => {
 				// The cut request as sent differs from what the plan installs (a provider that edited the shared context in place). The
 				// planner's own check catches it; cold-cut-publish.test.ts reaches the last check behind it.
 				const edited = role === 'user' ? c.messages.findLast((x: any) => x.role === 'user') : c.messages.findLast((x: any) => x.role === role);
 				if (typeof edited.content === 'string') edited.content += ' EDITED'; else edited.content.find((b: any) => b.type === 'text').text += ' EDITED';
 				await answer(m, c, o);
+				toolsAtFailure = h.extension().getActiveTools();
 			} });
 		const { accepted } = wrap(h, p.native);
 		const r = await h.run();
@@ -614,7 +689,9 @@ test.each(['user', 'toolResult'])('ownership: a cut whose install is not the req
 		expect(accepted).toEqual([false]);
 		expect([r.last?.stopReason, r.aborts, persisted(h).filter(isCold).length, Boolean(state().pendingCut)]).toEqual(['aborted', 1, 0, false]);
 		expect(r.faults.join('\n')).toContain('cold-cache cut not installed');
-		expect(h.extension().getActiveTools()).toEqual(tools);
+		expect(tools).not.toContain('tuck_recall');
+		// Checked when the install fails. Later, the run's own end re-syncs the history tools as it does after any run.
+		expect(toolsAtFailure).toEqual(tools);
 	} finally { await h.cleanup(); }
 });
 
@@ -688,5 +765,60 @@ test('ownership: a run that settles and a new one admitted on the same leaf, bef
 		const { accepted } = wrap(h, p.native);
 		const r = await h.run();
 		expect([p.contexts.length, accepted.length, r.cuts, persisted(h).filter(isCold).length]).toEqual([2, 0, 0, 0]);
+	} finally { await h.cleanup(); }
+});
+
+test('ownership: an answer refused only because the session moved on leaves the model armable: a later eligible request still asks', async () => {
+	const h = await session();
+	try {
+		const asked: unknown[] = [];
+		const p = provider(h, { 2: ask(), 3: async (m, c, o) => { await o.onPayload({ stream: true }, m); await newSession(h)(m, c, o); await o.onResponse({ status: 200, headers: {} }, m); },
+			4: async (m, _c, o) => { asked.push((await o.onPayload({ stream: true }, m))?.return_progress); } });
+		const { accepted, arms } = wrap(h, p.native);
+		await h.run();
+		expect(accepted).toEqual([false]);
+		const before = arms.length;
+		const again = await h.run();
+		expect(arms.slice(before).filter(Boolean).length, 'the next run\'s request is armed by the compactor').toBeGreaterThan(0);
+		expect(asked).toEqual([true]);
+		expect(again.faults).toEqual([]);
+	} finally { await h.cleanup(); }
+});
+
+// Host shutdown, as L8 sees it: Pi aborts the run (the stream's signal) and the next session starts (session_start). Nothing the
+// attempt holds may be sent, installed or saved afterwards.
+const shutdown = (h: any) => async () => { void h.session.abort(); await tick(); await h.session.extensionRunner.emit({ type: 'session_start', reason: 'new' }); };
+test.each(['while the stopped request drains', 'between the cut request\'s payload hook and its answer'])('ownership: host shutdown %s: nothing is sent, installed or saved', async when => {
+	const h = await session();
+	try {
+		const down = shutdown(h);
+		const p = provider(h, when.startsWith('while')
+			? { 2: async (m, c, o) => { await ask()(m, c, o); await down(); }, 3: answer }
+			: { 2: ask(), 3: async (m, c, o) => { await o.onPayload({ stream: true }, m); await down(); await o.onResponse({ status: 200, headers: {} }, m); } });
+		const { accepted } = wrap(h, p.native);
+		const r = await h.run();
+		expect(r.last?.stopReason).toBe('aborted');
+		expect(accepted.filter(Boolean)).toEqual([]);
+		expect(p.contexts.length).toBe(when.startsWith('while') ? 2 : 3);
+		expect([h.manager.getBranch().filter(isCold).length, persisted(h).filter(isCold).length, r.cuts]).toEqual([0, 0, 0]);
+	} finally { await h.cleanup(); }
+});
+
+test('commit: a cold cut whose save fails stops the run as a commit failure; nothing is in the file and the next prompt is refused', async () => {
+	const h = await session();
+	try {
+		const manager = h.manager as unknown as { _persist: (entry: { type: string }) => void };
+		const persist = manager._persist.bind(manager);
+		manager._persist = entry => { if (entry.type === 'compaction') throw new Error('ENOSPC: no space left on device'); persist(entry); };
+		const p = provider(h);
+		const { accepted } = wrap(h, p.native);
+		const r = await h.run();
+		expect(accepted, 'the cut was installed').toEqual([true]);
+		expect(r.faults.join(' | ')).toContain('boundary cut was not saved in the session file');
+		expect(persisted(h).filter(isCold).length).toBe(0);
+		const requests = h.state.requests, faults = h.faults.length;
+		await h.session.prompt('A short prompt');
+		expect(h.state.requests - requests, 'no request reaches the server after a commit failure').toBe(0);
+		expect(h.faults.slice(faults).join(' | ')).toContain('boundary cut was not saved in the session file');
 	} finally { await h.cleanup(); }
 });
