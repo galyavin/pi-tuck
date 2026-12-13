@@ -1466,7 +1466,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         return {
             saved, live: current,
             report: () => { if (current() && !saved) coldReport = server; },
-            mark: () => { if (current()) coldMark(model); },
+            mark: () => { if (current()) coldReport ??= server; },
             skip: dropSample,
             decide: ({ total, cache }) => {
                 if (plan || !current()) return undefined;
@@ -1481,8 +1481,14 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             },
         };
     };
-    // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report.
-    const coldMark = (model: { provider: string; api: string; id: string }) => { coldReport ??= { provider: model.provider, api: model.api, id: model.id }; };
+    // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report. Bound when the stream
+    // is created to that request's generation: a late callback after a newer request or a session change (retireCold) records nothing.
+    const coldMark = () => {
+        const generation = coldGeneration;
+        return (model: { provider: string; api: string; id: string }) => {
+            if (coldGeneration === generation) coldReport ??= { provider: model.provider, api: model.api, id: model.id };
+        };
+    };
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
     // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (lean.ts). On a free model W is 0. The plan is
     // private: nothing is installed until the cut request's server answers (coldPublish).

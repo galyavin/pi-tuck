@@ -145,13 +145,16 @@ const onWire = (value: unknown): Wire | undefined => {
  * Every other request goes to `native` unchanged, with the same options, and its stream is returned as is; the wrapper only watches its
  * raw events for the mark.
  */
-export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, mark?: (model: Model<Api>) => void) {
+export function coldCutStream(native: ApiStreamSimpleFunction, arm: ColdArmFn, mark?: () => ((model: Model<Api>) => void) | undefined) {
 	// The mark is held per provider/model for the process: whether the field is safe is a property of the server. A server that rejected
 	// the field is not asked again in this process, whatever the mark or the branch says.
 	const marked = new Set<string>(), rejected = new Set<string>();
 	return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
 		const key = `${model.provider}/${model.id}`;
-		let record = mark;
+		// The branch record is bound to its owner when the stream is created, armed or not: a callback that arrives after that owner
+		// retired (a newer request, a session change) writes nothing. The process-wide `marked` set is not owner-bound.
+		let record: ((model: Model<Api>) => void) | undefined;
+		try { record = mark?.(); } catch { record = undefined; }
 		const watch = async (event: unknown, actual: Model<Api>) => {
 			if (!marked.has(key) && serverTimings(event)) {
 				marked.add(key);

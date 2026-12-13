@@ -164,7 +164,7 @@ test('the mark alone (timings seen, no progress report) saves the server once at
 		try {
 			if (resumed) h.manager.appendCustomEntry(COLD_SERVER_ENTRY, server);
 			const scripted = h.session.agent.streamFunction;
-			h.session.agent.streamFunction = (m, c, o) => { h.compactionHandle().coldMark(m as Model<Api>); return scripted(m, c, o); };
+			h.session.agent.streamFunction = (m, c, o) => { h.compactionHandle().coldMark()(m as Model<Api>); return scripted(m, c, o); };
 			const r = await h.run();
 			expect(r.faults, r.probe).toEqual([]);
 			return h.manager.getBranch().filter(e => e.type === 'custom' && e.customType === COLD_SERVER_ENTRY).map(e => e.type === 'custom' ? e.data : undefined);

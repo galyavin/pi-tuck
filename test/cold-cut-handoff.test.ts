@@ -987,3 +987,22 @@ test('rollback: a cleanup that throws still reports the failed install, fails th
 		expect([r.last?.stopReason, r.aborts, persisted(h).filter(isCold).length]).toEqual(['aborted', 1, 0]);
 	} finally { await h.cleanup(); }
 });
+
+// Review (handoff-mark): an unarmed request's first server timing records the server on the branch only while the owner it was created
+// under is current. A timing that arrives after session_shutdown, or after shutdown and a new session_start, writes nothing; the
+// process-wide mark is still kept.
+test.each(['control', 'early', 'late', 'new session'] as const)('review: first unarmed timing callback, %s', async mode => {
+	const h = await session();
+	try {
+		const p = provider(h, { 1: async (m, _c, o) => {
+			const timing = () => o.onProviderStreamEvent({ timings: { prompt_n: 1, cache_n: 1 } }, m);
+			if (mode === 'early') await timing();
+			if (mode !== 'control') await h.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+			if (mode === 'new session') await h.session.extensionRunner.emit({ type: 'session_start', reason: 'new' });
+			if (mode !== 'early') await timing();
+		} }, false, 30000);
+		wrap(h, p.native);
+		await h.run();
+		expect(progressEntries(h), 'only the control records the server').toBe(mode === 'control' ? 1 : 0);
+	} finally { await h.cleanup(); }
+});

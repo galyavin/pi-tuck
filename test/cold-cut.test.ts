@@ -284,7 +284,7 @@ test('the llama-server stream shape sets the mark and records the server; the ne
 	expect(events.at(-1)).not.toHaveProperty('timings');
 	const t = replaying(events), marks: string[] = [];
 	let armed: ColdArm | undefined;
-	const wrap = coldCutStream(t.native, () => armed, m => { marks.push(`${m.provider}/${m.id}`); });
+	const wrap = coldCutStream(t.native, () => armed, () => m => { marks.push(`${m.provider}/${m.id}`); });
 	await drain(wrap(model(), context(5)));
 	expect(marks).toEqual(['mac-studio/main']);
 	expect(t.calls[0]!.payload).not.toHaveProperty('return_progress');

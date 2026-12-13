@@ -60,10 +60,10 @@ test('D1: the host being inactive during the model-check await passes the reques
 test('D1: a server timing mark seen while off writes nothing to the session', async () => {
  const d = await direct();
  try {
-  d.state.enabled = false; d.handle.coldMark(d.ctx.model as never);
+  d.state.enabled = false; d.handle.coldMark()(d.ctx.model as never);
   await d.send('message_end', d.length);
   expect(d.entries).toEqual([]);
-  d.state.enabled = true; d.handle.coldMark(d.ctx.model as never);
+  d.state.enabled = true; d.handle.coldMark()(d.ctx.model as never);
   await d.send('message_end', d.length);
   expect(d.entries).toEqual(['pi-tuck-progress-server']);
  } finally { await d.handle.close(); }
