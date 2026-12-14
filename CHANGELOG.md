@@ -5,6 +5,13 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.2]
+
+### Fixed
+
+- A fork can renumber messages and make a saved number point to the wrong text. When pi-tuck detects a copy that inherited messages, `tuck_recall` refuses all numbered reads and exports, even valid ones. New summaries still show numbers. Search with `query`, then read or export by `entryId`.
+- Older empty restarts with a parent may also lose numbered lookups. Older in-memory copies without a record of their origin cannot be detected. Use entry IDs in those sessions too.
+
 ## [1.19.1]
 
 ### Changed

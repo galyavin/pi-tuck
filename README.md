@@ -35,7 +35,7 @@ Needs Pi 1.2.0 or later and Node.js 22.19.0 or later, on macOS, Linux or Windows
 
 - Pi's automatic compaction and `/compact` use pi-tuck.
 - `/tuck` shows the loaded version, past cuts and where the next cut will happen.
-- After a cut, the agent gets a `tuck_recall` tool. It finds and reads the original text and tool output, for example `{ "query": "retry token refresh" }`.
+- After a cut, the agent gets a `tuck_recall` tool. It finds and reads the original text and tool output, for example `{ "query": "retry token refresh" }`. In [forked sessions](docs/reference.md), use the search result’s `entryId` because message numbers can change.
 - pi-tuck replaces Pi's footer with a bar that fills toward the next cut. Set `"footer": false` in `pi-tuck.json` to keep Pi's footer.
 - Beside the bar, the number after `of` is the automatic trim point. By default, pi-tuck subtracts Pi's reply reserve (`compaction.reserveTokens`, normally 16,384 tokens) from the context window, then leaves 2% of the remainder as a margin. The trim point can move during a session, for example after a reply hits its length limit.
 - The footer's cost indication is off by default; set `"showCost": true` in `pi-tuck.json` to turn it on.

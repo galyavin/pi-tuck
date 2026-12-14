@@ -30,7 +30,9 @@ When pi-tuck is active, `tuck_recall` becomes available after a cut on the curre
 
 Read the original by the hit's `entryId`, or use `{"index": 212}` to follow a `#212` reference in the summary. Pass a search result's `next` value as `continuation` to get the next page. Page long sources with `offset` and `limit` in UTF-16 characters. Use `outputPath` with an `entryId` or `index` to export eligible text through Pi's `write` tool. Recall excludes hidden reasoning and system records.
 
-In a fork that inherited messages, a number can point to a different source. Even if a summary shows `#212`, pi-tuck refuses numbered reads and exports there. Search with `query`, then use the result’s `entryId`. An older in-memory fork without a record of its origin cannot be recognized. Use entry IDs there too.
+A fork can renumber messages. When pi-tuck detects a copy that inherited messages, it refuses all numbered reads and exports, even when the number still points to the right message. New summaries still show numbers. Search with `query` and use the hit’s `entryId` to read or export.
+
+New empty forks and empty restarts with a parent keep numbered lookups. Older empty restarts with a parent may lack the record that distinguishes them from copies, so pi-tuck may refuse their numbers too. Older in-memory copies without a record of their origin cannot be detected. Their numbers can still point to the wrong text. Use entry IDs there too.
 
 | Command | Purpose |
 |---|---|
