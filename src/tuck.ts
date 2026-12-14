@@ -722,16 +722,16 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
 
 /** Numeric references use the original session index, then intersect with readable current-branch entries. */
 export function tuckRecall(tuck: Tuck, entries: readonly SessionEntry[], branch: readonly SessionEntry[],
-	input: RecallOptions & { index?: number; continuation?: RecallContinuation }, policy: RecallPolicy = {}) {
+	input: RecallOptions & { index?: number; continuation?: RecallContinuation }, policy: RecallPolicy = {}, includeIndices = true) {
  const { readable, discoveryEntry, discoveryExcerpt, discoveryWholeRange, recallAttempts, producerReads, recallHistory } = createRecall(policy);
 	const { continuation } = input;
 	if (continuation && [input.query, input.entryId, input.index, input.offset, input.limit].some((v) => v !== undefined))
 		throw new Error("Use continuation alone to continue the same ranked search");
-	const indices = tuck.buildGlobalIndexById(entries);
+	const indices = includeIndices ? tuck.buildGlobalIndexById(entries) : undefined;
 	if (input.index !== undefined) {
 		if (input.entryId !== undefined)
 			throw new Error("Use index or entryId to select one source, not both");
-		const entry = branch.find((e) => indices.get(e.id) === input.index && readable(e));
+		const entry = branch.find((e) => indices?.get(e.id) === input.index && readable(e));
 		if (!entry) return { status: "not_found", entries: [] };
 		return recallHistory(branch, { ...input, entryId: entry.id });
 	}
@@ -767,7 +767,7 @@ export function tuckRecall(tuck: Tuck, entries: readonly SessionEntry[], branch:
 		next: start + hits.length < found.length ? { query: normalizedQuery, throughEntryId: throughEntryId!, offset: start + hits.length } : null });
 	for (const hit of found.slice(start, start + 10)) {
 		const row = rows[hit]!;
-		hits.push({ entryId: row.entryId, index: indices.get(row.entryId), role: row.role, sourceTime: row.sourceTime,
+		hits.push({ entryId: row.entryId, index: indices?.get(row.entryId), role: row.role, sourceTime: row.sourceTime,
 			...(row.toolName !== undefined ? { toolName: row.toolName } : {}),
 			...(row.toolCallId !== undefined ? { toolCallId: row.toolCallId } : {}),
 			...(row.stopReason !== undefined ? { stopReason: row.stopReason } : {}),

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { hasCopiedHistory, isCountedMessageEntry, LINEAGE_TYPE } from "./tuck/core/global-indices.js";
 import { exportSource } from "./source-export.js";
 import { isDeepStrictEqual } from "node:util";
 import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
@@ -716,21 +717,28 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const input = checkedInput(raw);
             recorder.capture("recall-action", "authorized-native-tool-invocation-no-result-copy", input);
             const branch = ctx.sessionManager.getBranch();
+            if ("image" in input) return historyImage(branch, input, options.recallPolicy);
+            if ("around" in input) return reply(historyAround(branch, input, options.recallPolicy));
+            const entries = ctx.sessionManager.getEntries();
+            const copied = hasCopiedHistory(ctx.sessionManager.getHeader?.(), entries);
+            if (copied && "index" in input) {
+                const result = reply({ status: "not_found", entries: [],
+                    notice: "Numbers can change in a fork. Search with query, then use the hit's entryId to read or export. Nothing was written." });
+                return "outputPath" in input ? { ...result, isError: true } : result;
+            }
             if ("outputPath" in input) {
                 if (signal?.aborted) throw new Error("Source export cancelled before write");
-                const source = exportSource(ctx.sessionManager.getEntries(), branch, input, options.recallPolicy);
+                const source = exportSource(entries, branch, input, options.recallPolicy);
                 if (!source) return { ...reply({ status: "not_found", notice: "No unique eligible original readable source on this branch; no write requested." }), isError: true };
                 const outcome = await ctx.executeTool("write", { path: input.outputPath, content: source.text }, { signal });
                 return { ...reply({ status: outcome.isError ? "write_failed" : "write_completed", entryId: source.entryId,
-                    index: source.index ?? null, role: source.role, sourceTime: source.sourceTime,
+                    index: copied ? null : source.index ?? null, role: source.role, sourceTime: source.sourceTime,
                     ...(source.stopReason !== undefined ? { stopReason: source.stopReason } : {}), outputPath: input.outputPath,
                     sourceCharacters: source.text.length, sourceUtf8Bytes: Buffer.byteLength(source.text, "utf8"),
                     sourceSha256: createHash("sha256").update(source.text, "utf8").digest("hex"),
                     notice: "Exact recorded readable text, not fresh evidence or unrecorded bytes. Source hash describes supplied text; native write completion does not independently verify an arbitrary writer's physical file. A failed write may have partial effects." }), isError: outcome.isError };
             }
-            if ("image" in input) return historyImage(branch, input, options.recallPolicy);
-            if ("around" in input) return reply(historyAround(branch, input, options.recallPolicy));
-            return reply(tuckRecall(tuck, ctx.sessionManager.getEntries(), branch, input, options.recallPolicy));
+            return reply(tuckRecall(tuck, entries, branch, input, options.recallPolicy, !copied));
 		},
 	});
 
@@ -844,6 +852,13 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 		}
 	});
 	pi.on("session_before_tree", (event, ctx) => !standDown(ctx) && event.preparation.userWantsSummary ? { cancel: true } : undefined);
+    // In-memory forks can lack parentSession. Record the distinction before new messages arrive.
+    pi.on("session_start", (event, ctx) => {
+        if (event.reason !== "fork" && event.reason !== "new") return;
+        const header = ctx.sessionManager.getHeader?.();
+        if (!header || (event.reason === "new" && !header.parentSession)) return;
+        pi.appendEntry(LINEAGE_TYPE, { headerId: header.id, inherited: ctx.sessionManager.getBranch().some(isCountedMessageEntry) });
+    });
     pi.on("session_start", (_event, ctx) => { capacity?.resetSession(ctx); resetRun(true); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
     const historyToolsEnabled = (ctx: ExtensionContext) => stateFor(ctx).kind === "active" && view(ctx).hasTuckCut;
     const syncHistoryTools = (ctx: ExtensionContext) => { if (active()) applyHistoryTools(pi, historyToolsEnabled(ctx)); };

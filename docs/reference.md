@@ -30,6 +30,8 @@ When pi-tuck is active, `tuck_recall` becomes available after a cut on the curre
 
 Read the original by the hit's `entryId`, or use `{"index": 212}` to follow a `#212` reference in the summary. Pass a search result's `next` value as `continuation` to get the next page. Page long sources with `offset` and `limit` in UTF-16 characters. Use `outputPath` with an `entryId` or `index` to export eligible text through Pi's `write` tool. Recall excludes hidden reasoning and system records.
 
+In a fork that inherited messages, a number can point to a different source. Even if a summary shows `#212`, pi-tuck refuses numbered reads and exports there. Search with `query`, then use the result’s `entryId`. An older in-memory fork without a record of its origin cannot be recognized. Use entry IDs there too.
+
 | Command | Purpose |
 |---|---|
 | `/compact` | Request a cut. pi-tuck builds the summary from the session and ignores any appended instructions. |
