@@ -23,7 +23,7 @@ export const head = (text: string, max: number): string => {
  * omission of the call removes the line). `locatorIndex` is the entry an agent wants back: for a read, the one holding its result (what
  * the file showed; a live check, 2026-11-12: an agent asked for "#13" and got the call); for a write or edit, the call (what was written).
  * `resolvable` says tuck_recall {index} reads the locator, so only then is it shown. A read whose result is missing points at its call. */
-export interface LedgerItem { path: string; operation: "wrote/edited" | "read"; sourceIndex?: number; locatorIndex?: number; resolvable: boolean; definitions?: FileObservation }
+export interface LedgerItem { path: string; operation: "wrote/edited" | "read"; sourceIndex?: number; locatorIndex?: number; recallEntryId?: string; resolvable: boolean; definitions?: FileObservation }
 
 const resultsByCall = (entries: readonly SessionEntry[]): Map<string, SessionEntry> => {
 	const results = new Map<string, SessionEntry>();
@@ -34,7 +34,7 @@ const resultsByCall = (entries: readonly SessionEntry[]): Map<string, SessionEnt
 /** Paths exactly as recorded in read/write/edit tool-call arguments before the cut, newest last operation first. Nothing is inferred.
  * A call from a failed or aborted response, a write/edit whose result is an error, and a path with a line break are not listed. */
 export function ledgerItems(entries: readonly SessionEntry[], indices: ReadonlyMap<string, number>, resolvable: (entry: SessionEntry) => boolean,
-	failedCalls: ReadonlySet<string>, cwd?: string): LedgerItem[] {
+	failedCalls: ReadonlySet<string>, cwd?: string, copied = false): LedgerItem[] {
 	const results = resultsByCall(entries);
 	const last = new Map<string, { path: string; operation: LedgerItem["operation"]; entry: SessionEntry; target: SessionEntry }>();
 	for (const entry of entries) {
@@ -54,6 +54,7 @@ export function ledgerItems(entries: readonly SessionEntry[], indices: ReadonlyM
 	return [...last.values()].reverse().map(({ path, operation, entry, target }, rank) => {
 		const sourceIndex = indices.get(entry.id), locatorIndex = indices.get(target.id);
 		return { path, operation, ...(sourceIndex !== undefined ? { sourceIndex } : {}), ...(locatorIndex !== undefined ? { locatorIndex } : {}),
+			...(copied ? { recallEntryId: target.id } : {}),
 			resolvable: rank < MAX_LEDGER_LINES && sourceIndex !== undefined && locatorIndex !== undefined && resolvable(target) };
 	});
 }
@@ -64,7 +65,7 @@ export function ledgerRecords(items: readonly LedgerItem[], keep = items.length,
 	const listed = items.slice(0, Math.max(0, Math.min(keep, MAX_LEDGER_LINES)));
 	const line = (text: string, sourceIndex?: number): TranscriptRecord => ({ kind: "section", title: LEDGER_TITLE, text, ...(sourceIndex !== undefined ? { sourceIndex } : {}) });
 	return [line(LEDGER_HEADING),
-		...listed.map(item => line(`- ${item.operation} ${item.path}` + (item.resolvable ? ` (tuck_recall {"index":${item.locatorIndex}})` : "") +
+		...listed.map(item => line(`- ${item.operation} ${item.path}` + (item.resolvable ? ` (tuck_recall ${JSON.stringify(item.recallEntryId ? { entryId: item.recallEntryId } : { index: item.locatorIndex })})` : "") +
 			(observations.has(item) && item.definitions ? ` (definitions as of #${item.definitions.sourceIndex}):\n${item.definitions.text}` : ""), item.sourceIndex)),
 		...(items.length ? [] : [line("(none)")]),
 		...(listed.length < items.length ? [line(`+${items.length - listed.length} older files: use tuck_recall`)] : [])];
@@ -78,12 +79,12 @@ export const ACTIONS_HEADING = "Tool calls other than read, write, edit and hist
 
 /** One tool call other than a read, write, edit or history lookup: the file ledger and the dialogue cover those. `sourceIndex` is
  * the entry holding its result, shown as a locator only where tuck_recall {index} reads it. */
-export interface ActionItem { text: string; failed: boolean; sourceIndex?: number; resolvable: boolean; outputTail?: string }
+export interface ActionItem { text: string; failed: boolean; sourceIndex?: number; recallEntryId?: string; resolvable: boolean; outputTail?: string }
 
 /** The calls exactly as recorded, newest first, with the command (or else the arguments) flattened to one line. A call from a failed or
  * aborted response is not listed; a call whose result is an error is marked. */
 export function actionItems(entries: readonly SessionEntry[], indices: ReadonlyMap<string, number>, resolvable: (entry: SessionEntry) => boolean,
-	failedCalls: ReadonlySet<string>): ActionItem[] {
+	failedCalls: ReadonlySet<string>, copied = false): ActionItem[] {
 	const results = resultsByCall(entries);
 	const calls: { text: string; failed: boolean; result?: SessionEntry; command: boolean }[] = [];
 	for (const entry of entries) {
@@ -104,6 +105,7 @@ export function actionItems(entries: readonly SessionEntry[], indices: ReadonlyM
 			? outputTail(textOf(result.message.content)) : undefined;
 		return { text, failed, ...(sourceIndex !== undefined ? { sourceIndex } : {}),
 			...(tail ? { outputTail: tail } : {}),
+			...(copied && result ? { recallEntryId: result.id } : {}),
 			resolvable: rank < MAX_ACTION_LINES && sourceIndex !== undefined && resolvable(result!) };
 	});
 }
@@ -116,7 +118,7 @@ export function actionRecords(items: readonly ActionItem[], keep = items.length,
 	const line = (text: string, sourceIndex?: number): TranscriptRecord => ({ kind: "section", title: ACTIONS_TITLE, text, ...(sourceIndex !== undefined ? { sourceIndex } : {}) });
 	return [line(ACTIONS_HEADING),
 		...listed.map(item => line(`- ${item.text}` + (item.failed ? " (failed)" : "") +
-			(item.resolvable ? ` (output: tuck_recall {"index":${item.sourceIndex}})` : "") +
+			(item.resolvable ? item.recallEntryId ? ` (tuck_recall ${JSON.stringify({ entryId: item.recallEntryId })})` : ` (output: tuck_recall {"index":${item.sourceIndex}})` : "") +
 			(observations.has(item) && item.outputTail ? ` (output tail):\n${item.outputTail}` : ""), item.sourceIndex)),
 		...(listed.length < items.length ? [line(`+${items.length - listed.length} older calls: use tuck_recall`)] : [])];
 }

@@ -75,7 +75,7 @@ export function promptChannels(entries: readonly (SessionEntry | SessionHeader)[
  * output that fits rides whole; the newest is never left out, and one that does not fit keeps the head and tail that do, with a recall
  * locator (clip.ts); once nothing is left, older ones are listed by recall index. */
 export function promptOutputCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
-	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string }): TranscriptRecord[] {
+	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string }, copied = false): TranscriptRecord[] {
 	const results = new Map<string, SessionEntry>(), named = new Map<string, string>();
 	let prompt: string | undefined;
 	for (const entry of entries) {
@@ -110,7 +110,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 			const found = output(results.get(id));
 			if (!found) continue;
 			const { sourceIndex, text } = found;
-			records.push(record(command, sourceIndex, text.length <= room ? text : `${text.slice(0, room)}\n… (truncated; whole output: tuck_recall {"index":${sourceIndex}})`));
+			records.push(record(command, sourceIndex, text.length <= room ? text : `${text.slice(0, room)}\n… (truncated; whole output: tuck_recall ${JSON.stringify(copied ? { entryId: results.get(id)!.id } : { index: sourceIndex })})`));
 			room -= Math.min(room, text.length);
 			if (!room || records.length === MAX_PROMPT_OUTPUTS) break;
 		}
@@ -122,7 +122,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		if (!found || seen.has(found.text)) continue;
 		seen.add(found.text); payloads.set(entry!.id, { command, ...found });
 	}
-	const older: number[] = [];
+	const older: { sourceIndex: number; id: string }[] = [];
 	let room = Math.max(0, orders.budget);
 	for (let at = entries.length - 1; at >= 0; at--) {
 		const entry = entries[at]!;
@@ -130,14 +130,16 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		if (entry.message.role === "user") { if (entry.id !== orders.firstUserId) room -= Math.min(room, textOf(entry.message.content).length); continue; }
 		const payload = payloads.get(entry.id);
 		if (!payload) continue;
-		const { command, sourceIndex, text } = payload, spare = room - clipText(text, 0, { index: sourceIndex }).length;
-		if (text.length > room && records.length && spare <= 0) { older.push(sourceIndex); continue; }
-		const kept = text.length <= room ? text : clipText(text, Math.max(0, spare), { index: sourceIndex });
+		const { command, sourceIndex, text } = payload;
+		const locator = copied ? { entryId: entry.id } : { index: sourceIndex };
+		const spare = room - clipText(text, 0, locator, 0, copied).length;
+		if (text.length > room && records.length && spare <= 0) { older.push({ sourceIndex, id: entry.id }); continue; }
+		const kept = text.length <= room ? text : clipText(text, Math.max(0, spare), locator, 0, copied);
 		records.push(record(command, sourceIndex, kept));
 		room -= Math.min(room, kept.length);
 	}
-	if (older.length) records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex: older[0]!,
-		text: `${older.length} older output${older.length === 1 ? "" : "s"} of these commands not shown; read one with tuck_recall {"index":N}, newest first: ${older.slice(0, MAX_ORDER_LOCATORS).join(", ")}${older.length > MAX_ORDER_LOCATORS ? ", …" : ""}` });
+	if (older.length) records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex: older[0]!.sourceIndex,
+		text: `${older.length} older output${older.length === 1 ? "" : "s"} of these commands not shown; ${copied ? "tuck_recall entryId" : 'read one with tuck_recall {"index":N}'}, newest first: ${older.slice(0, MAX_ORDER_LOCATORS).map(item => copied ? JSON.stringify(item.id) : item.sourceIndex).join(", ")}${older.length > MAX_ORDER_LOCATORS ? ", …" : ""}` });
 	return records;
 }
 
@@ -146,7 +148,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
  * tuck_recall reads the rest from the untouched entries by their summary index (the arguments of a call at their place in the assistant entry's readable text).
  * Nothing when no round ends at the boundary, a result is not text, a result cannot be recalled, or the budget cannot hold even the locators. */
 export function crossingRoundRecord(entries: readonly SessionEntry[], boundary: number, indices: ReadonlyMap<string, number>,
-	resolvable: (entry: SessionEntry) => boolean, budget: number): TranscriptRecord | undefined {
+	resolvable: (entry: SessionEntry) => boolean, budget: number, copied = false): TranscriptRecord | undefined {
 	const results: { entry: SessionEntry; message: ToolResultMessage }[] = [];
 	let at = boundary - 1;
 	for (; at >= 0; at--) {
@@ -171,9 +173,9 @@ export function crossingRoundRecord(entries: readonly SessionEntry[], boundary: 
 	// One item per call's arguments and per result; arguments that cannot be recalled keep a fixed 400-character head.
 	const items = results.flatMap(({ entry, message }) => {
 		const part = parts.get(message.toolCallId)!;
-		const args = callLocatable ? { text: part.args, locator: { index: callIndex } as { index: number } | undefined, base: part.offset }
+		const args = callLocatable ? { text: part.args, locator: copied ? { entryId: call.id } : { index: callIndex }, base: part.offset }
 			: { text: part.args.length > 400 ? `${part.args.slice(0, 400)}…` : part.args, locator: undefined, base: 0 };
-		return [args, { text: textOf(message.content), locator: { index: indices.get(entry.id)! }, base: 0 }];
+		return [args, { text: textOf(message.content), locator: copied ? { entryId: entry.id } : { index: indices.get(entry.id)! }, base: 0 }];
 	}).map((item, index) => ({ ...item, index, size: size(item.text) }));
 	const shown: string[] = [];
 	let left = budget - Math.ceil(results.reduce((n, { message }) => n + parts.get(message.toolCallId)!.name.length + 4, 0) / 4);
@@ -181,7 +183,7 @@ export function crossingRoundRecord(entries: readonly SessionEntry[], boundary: 
 	for (const [rank, item] of order.entries()) {
 		const share = Math.floor(left / (order.length - rank));
 		if (item.size <= share || !item.locator) { shown[item.index] = item.text; left -= item.size; continue; }
-		const locator = item.locator, clip = (keep: number) => clipText(item.text, keep, locator, item.base);
+		const locator = item.locator, clip = (keep: number) => clipText(item.text, keep, locator, item.base, copied);
 		if (size(clip(0)) > share) return undefined;
 		let low = 0, high = item.text.length;
 		while (low < high) { const mid = Math.ceil((low + high) / 2); if (size(clip(mid)) <= share) low = mid; else high = mid - 1; }

@@ -717,10 +717,18 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const input = checkedInput(raw);
             recorder.capture("recall-action", "authorized-native-tool-invocation-no-result-copy", input);
             const branch = ctx.sessionManager.getBranch();
-            if ("image" in input) return historyImage(branch, input, options.recallPolicy);
-            if ("around" in input) return reply(historyAround(branch, input, options.recallPolicy));
             const entries = ctx.sessionManager.getEntries();
             const copied = hasCopiedHistory(ctx.sessionManager.getHeader?.(), entries);
+            // A copied number is never evidence of identity. A duplicated ID cannot
+            // select a unique original either, even if just one sibling survived.
+            if (copied && "entryId" in input && (entries.filter(e => e.id === input.entryId).length !== 1 ||
+                branch.filter(e => e.id === input.entryId).length !== 1)) {
+                const result = reply({ status: "not_found", entries: [],
+                    notice: "No unique source on this branch. Search with query and verify the original before export. Nothing was written." });
+                return "outputPath" in input ? { ...result, isError: true } : result;
+            }
+            if ("image" in input) return historyImage(branch, input, options.recallPolicy);
+            if ("around" in input) return reply(historyAround(branch, input, options.recallPolicy));
             if (copied && "index" in input) {
                 const result = reply({ status: "not_found", entries: [],
                     notice: "Numbers can change in a fork. Search with query, then use the hit's entryId to read or export. Nothing was written." });

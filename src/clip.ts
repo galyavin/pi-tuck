@@ -11,10 +11,11 @@ const textOf = (message: ToolResultMessage) => message.content.every(block => bl
 
 /** `keep` characters of the text, half head and half tail, with where the rest is: the `tuck_recall` locator plus the offset the gap starts at.
  * `base`: where `text` starts in the readable text the locator names (the arguments of a call inside its assistant entry). */
-export const clipText = (text: string, keep: number, locator: { entryId: string } | { index: number }, base = 0): string => {
+export const clipText = (text: string, keep: number, locator: { entryId: string } | { index: number }, base = 0, compactNotice = false): string => {
     const head = Math.ceil(keep / 2), tail = keep - head;
+    const reason = compactNotice ? "" : ", to fit the context window";
     return text.slice(0, head) +
-        `\n[pi-tuck: characters ${head}-${text.length - tail} of ${text.length} are not shown, to fit the context window; read them with ` +
+        `\n[pi-tuck: characters ${head}-${text.length - tail} of ${text.length} are not shown${reason}; read them with ` +
         `tuck_recall ${JSON.stringify({ ...locator, offset: base + head })}, up to ${MAX_RECALL_CHARACTERS} characters a call]\n` + text.slice(text.length - tail);
 };
 

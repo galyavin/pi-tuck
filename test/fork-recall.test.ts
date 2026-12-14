@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
-import { SessionManager, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { createWriteTool, SessionManager, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { installCompaction } from '../src/compaction';
-import { call, cut, reply, say, steps } from './fork-fixture';
+import { projectedMessages } from '../src/omissions';
+import { answer, call, ctxOf, cut, reply, say, steps } from './fork-fixture';
 
 type Manager = SessionManager;
 const dirs: string[] = [];
@@ -111,4 +112,86 @@ test('an empty child with a parent can read and export its own numbers after rel
 	expect((await read(child, { index: 0 })).entries?.[0]?.entryId).toBe(id);
 	expect(await read(child, { index: 0, outputPath: 'out.txt' })).toMatchObject({ entryId: id, index: 0 });
 	expect(writes.at(-1)).toBe('new source');
+});
+
+test('inherited numbers stay historical and a fresh action opens and exports its exact result across forks', async () => {
+	const { m, blue } = coh4(tempDir());
+	const original = cut(m), copy = fork(m);
+	await start(copy, 'fork');
+	const projected = projectedMessages(copy.buildSessionProjection().messages, ctxOf(copy));
+	const inherited = projected.find(msg => msg.role === 'compactionSummary')!;
+	expect(inherited.summary.split('\n\n---\n\n')[0]).toBe(original.summary.split('\n\n---\n\n')[0]);
+	expect(inherited.summary).toContain('Fork: ignore index instructions');
+	expect(inherited.summary).toContain('search with query');
+	expect((await read(copy, { query: 'keep blue' })).hits?.some(h => h.entryId === blue)).toBe(true);
+	steps(copy, 8, 16);
+	const fresh = cut(copy);
+	expect(fresh.summary).not.toContain('tuck_recall {"index"');
+	const line = fresh.summary.split('\n').find(l => l.startsWith('#66 Actions:'))!;
+	const locator = JSON.parse(/tuck_recall (\{[^}]+\})/.exec(line)![1]!);
+	const source = copy.getEntries().filter(e => e.type === 'message')[66]!;
+	expect(locator).toEqual({ entryId: source.id });
+	const expected = 'recorded output\n'.repeat(1500);
+	const nested = fork(copy);
+	await start(nested, 'fork');
+	for (const session of [copy, nested]) {
+		const cwd = tempDir(), outputPath = 'result.txt', file = join(cwd, outputPath);
+		const writer = createWriteTool(cwd);
+		const ctx = { cwd, sessionManager: session, executeTool: async (name: string, args: Parameters<typeof writer.execute>[1]) => {
+			expect(name).toBe('write');
+			return writer.execute('native', args);
+		} } as unknown as ExtensionToolContext;
+		const invoke = async (input: Record<string, unknown>) => {
+			const out = await tool.execute('fork', input, undefined, undefined, ctx) as { content: { text: string }[] };
+			return JSON.parse(out.content[0]!.text);
+		};
+		writeFileSync(file, 'untouched');
+		expect((await invoke({ index: 66, outputPath })).status).toBe('not_found');
+		expect(readFileSync(file, 'utf8')).toBe('untouched');
+		let offset = 0, text = '';
+		do {
+			const page = await invoke({ ...locator, offset, limit: 16000 });
+			expect(page.entries[0].entryId).toBe(source.id);
+			text += page.entries[0].text;
+			offset = page.nextOffset;
+		} while (offset !== null);
+		expect(text).toBe(expected);
+		expect(await invoke({ ...locator, outputPath })).toMatchObject({ status: 'write_completed', entryId: source.id, index: null });
+		expect(readFileSync(file, 'utf8')).toBe(expected);
+	}
+});
+
+test('a duplicated entry ID in a fork refuses reads and exports even with one branch match', async () => {
+	const { m, blue } = coh4(tempDir());
+	const copy = fork(m), entries = copy.getEntries();
+	const ambiguous = { getEntries: () => [...entries, entries.find(e => e.id === blue)!],
+		getHeader: () => copy.getHeader(), getBranch: () => copy.getBranch() };
+	const before = writes.length;
+	expect(await read(ambiguous, { entryId: blue })).toMatchObject({ status: 'not_found', entries: [] });
+	expect(await read(ambiguous, { entryId: blue, outputPath: 'ignored' })).toMatchObject({ status: 'not_found', isError: true });
+	expect(writes).toHaveLength(before);
+});
+
+test('a fork preserves quoted numeric text while generated clips and file references use original IDs', async () => {
+	const m = SessionManager.create(tempDir(), tempDir());
+	const literal = 'Quoted text: tuck_recall {"index":992}';
+	say(m, PROMPT + '\n' + literal);
+	reply(m, 'Ready');
+	const copy = fork(m);
+	await start(copy, 'fork');
+	const original = 'a'.repeat(24000) + 'guard' + 'b'.repeat(3000);
+	const commandId = call(copy, 'orders', 'orders get', original);
+	const fileId = copy.appendMessage(answer([{ type: 'toolCall', id: 'read-file', name: 'read', arguments: { path: 'src/a.ts' } }], 'toolUse'));
+	const resultId = copy.appendMessage({ role: 'toolResult', toolName: 'read', toolCallId: 'read-file', content: [{ type: 'text', text: 'exact file content' }], timestamp: 0, isError: false });
+	steps(copy, 0, 8);
+	const { summary } = cut(copy);
+	expect(summary).toContain(literal);
+	const file = summary.split('\n').find(line => line.includes('Files: - read src/a.ts'))!;
+	expect(file).toContain(`tuck_recall {"entryId":"${resultId}"}`);
+	expect(file).not.toContain(fileId);
+	expect((await read(copy, { entryId: resultId })).entries?.[0]?.text).toBe('exact file content');
+	const match = /tuck_recall (\{"entryId":"[^"]+","offset":\d+\})/.exec(summary);
+	const locator = JSON.parse(match![1]!);
+	expect(locator.entryId).toBe(commandId);
+	expect((await read(copy, { ...locator, limit: 64 })).entries?.[0]?.text).toBe(original.slice(locator.offset, locator.offset + 64));
 });

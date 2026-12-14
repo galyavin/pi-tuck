@@ -1,5 +1,6 @@
 import type { ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
-import { buildGlobalIndexById } from './tuck/core/global-indices';
+import { forkClosing } from "./tuck/core/format";
+import { buildGlobalIndexById, hasCopiedHistory } from './tuck/core/global-indices';
 import { CLOSING_SEPARATOR, parseRecords, serializeRecord, splitSummary, transcriptHeader } from './tuck/core/transcript';
 import { textOf } from "./tuck/core/content";
 import { isDiscardedResponse } from "./protocol";
@@ -110,7 +111,11 @@ export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionCon
    const index = indices.get(entry.targetId); if (index !== undefined) afterCut.add(index);
   }
  }
- return messages.map(message => message.role === 'compactionSummary' && splitSummary(message.summary) !== undefined
-  ? { ...message, summary: filterCustomQuotes(filterOmittedSummary(message.summary, omitted, entries,
-      cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set()), entries, branch, policy) } : message);
+ const copied = hasCopiedHistory(ctx.sessionManager.getHeader?.(), entries);
+ return messages.map(message => {
+  if (message.role !== 'compactionSummary' || !splitSummary(message.summary)) return message;
+  const summary = filterCustomQuotes(filterOmittedSummary(message.summary, omitted, entries,
+      cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set()), entries, branch, policy);
+  return { ...message, summary: copied ? forkClosing(summary) : summary };
+ });
 }

@@ -65,6 +65,7 @@ export const normalize = (
   sourceIndices?: Array<number | undefined>,
   sourceEntryIds?: readonly string[],
   sourceTimes?: readonly import("./source-time").SourceTime[],
+  copied = false,
 ): NormalizedBlock[] => {
   if (sourceEntryIds && sourceEntryIds.length !== messages.length) throw new Error("Original entry IDs must align with compiler messages");
   if (sourceTimes && sourceTimes.length !== messages.length) throw new Error("Original times must align with compiler messages");
@@ -80,6 +81,7 @@ export const normalize = (
       if (part.type === "toolCall" && (typeof part.id !== "string" || !part.id)) throw new Error("Tool history lacks a recorded call identity");
   }
   return messages.flatMap((msg, i) => normalizeOne(msg, sourceIndices ? sourceIndices[i] : i).map(block => {
+    if (copied && sourceEntryIds?.[i] && block.sourceIndex !== undefined) block = { ...block, recallEntryId: sourceEntryIds[i] };
     if (sourceTimes) block = { ...block, sourceTimes: timeByIndex };
     return block.kind === "notice" && sourceEntryIds?.[i] !== undefined ? { ...block, sourceEntryId: sourceEntryIds[i] } : block; }));
 };

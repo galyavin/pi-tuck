@@ -9,6 +9,7 @@ export interface CompileInput {
   sourceIndices?: Array<number | undefined>;
   /** Actual native entry IDs parallel to originals, not inferred from text. */
   sourceEntryIds?: readonly string[];
+  copied?: boolean;
   sourceTimes?: readonly import("./source-time").SourceTime[];
   ranking?: {
     /** The complete serialized length a summary of the dialogue may have, header and closing section included. */
@@ -21,7 +22,7 @@ export interface CompileInput {
 /** Compile the lower ranks once under their remaining serialized amount.
  * `step` describes the result for diagnostics; it does not select another plan. */
 export const compileDialogue = (input: CompileInput) => shrinkDialogue({
-  blocks: filterNoise(normalize(input.messages, input.sourceIndices, input.sourceEntryIds, input.sourceTimes)),
+  blocks: filterNoise(normalize(input.messages, input.sourceIndices, input.sourceEntryIds, input.sourceTimes, input.copied)),
   mandatorySourceIndices: input.ranking?.mandatorySourceIndices,
   sourceIndices: input.sourceIndices ?? input.messages.map((_, index) => index),
   sourceEntryIds: input.sourceEntryIds,

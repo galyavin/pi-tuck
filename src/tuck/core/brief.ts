@@ -151,7 +151,7 @@ export const blockRecords = (b: DialogueBlock, mandatory: ReadonlySet<number> | 
   if (!analysis) analyses.set(b, analysis = analyze(b.text));
   // How to read what a clip leaves out. tuck_recall offsets count the source's readable text, so the clip's offset into the block is one
   // only when the block begins that text and sanitizing left it as it was; otherwise the whole source is read from its start.
-  const locator = b.sourceIndex !== undefined ? { index: b.sourceIndex } : b.kind === "notice" && b.sourceEntryId !== undefined ? { entryId: b.sourceEntryId } : undefined;
+  const locator = b.recallEntryId ? { entryId: b.recallEntryId } : b.sourceIndex !== undefined ? { index: b.sourceIndex } : b.kind === "notice" && b.sourceEntryId !== undefined ? { entryId: b.sourceEntryId } : undefined;
   const exact = b.startsSource === true && b.originalText === b.text;
   const readFrom = (offset: number) => locator ? `tuck_recall ${JSON.stringify(exact ? { ...locator, offset } : locator)}` : "source has no locator to read it by";
   return excerptRecords(b.text, analysis, role, b.sourceIndex, clip[0], clip[1], readFrom).map(record => ({ ...record, ...notice }));
@@ -167,7 +167,7 @@ export const userPrefixRecords = (block: DialogueBlock, mandatory: ReadonlySet<n
   // Charge the complete code point in the measured candidate, including the
   // low surrogate, so a protected 80-character opening never shrinks to 79.
   if (end < text.length && /[\uD800-\uDBFF]/u.test(text[end - 1]!)) end++;
-  const locator = block.sourceIndex === undefined ? undefined : { index: block.sourceIndex };
+  const locator = block.recallEntryId ? { entryId: block.recallEntryId } : block.sourceIndex === undefined ? undefined : { index: block.sourceIndex };
   return [{ kind: "excerpt", role: "user", sourceIndex: block.sourceIndex, text: text.slice(0, end) },
     ...(end < text.length ? [{ kind: "omission" as const, role: "user" as const, sourceIndex: block.sourceIndex,
       reason: locator ? `tuck_recall ${JSON.stringify(block.startsSource ? { ...locator, offset: end } : locator)}` : "Source has no locator" }] : [])];

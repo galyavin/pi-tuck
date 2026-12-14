@@ -2,7 +2,8 @@ import { resolveSourceTime, type SourceTime } from "./tuck/core/source-time";
 import { orderByOriginalSource } from "./tuck/core/source-order";
 import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
 import { parseRecords, serializeTranscript, serializeRecord, splitSummary, TRANSCRIPT_HEADER, type TranscriptRecord } from "./tuck/core/transcript";
-import { closingSuffix, DEEPEST_SUFFIX, DIALOGUE_SUFFIX, workingFileBlock, WORKING_FILES_HEADER, WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION } from "./tuck/core/format";
+import { hasCopiedHistory } from "./tuck/core/global-indices";
+import { forkClosing, closingSuffix, DEEPEST_SUFFIX, DIALOGUE_SUFFIX, workingFileBlock, WORKING_FILES_HEADER, WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION } from "./tuck/core/format";
 import { carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
 import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
@@ -70,8 +71,8 @@ export function tuckDraft(tuck: Tuck, event: SessionBeforeCompactEvent, ctx: Ext
  * `reRenderSummary`: the cut is due, so its summary may be re-rendered smaller (see the `no_live_messages` branch below). */
 export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEntry[]; tokensBefore: number; previousSummary?: string; newPrompt?: boolean; reRenderSummary?: boolean; protectedPromptEntryId?: string; deepest?: boolean; keepRecentTokens?: number }, ctx: ExtensionContext,
  reserveTokens: number, measure: Measure, policy: RecallPolicy = {}, retainCurrentInput = true): Draft {
- const { isHistorySource, readable } = createRecall(policy);
-	const resolvable = (entry: SessionEntry) => readable(entry) !== undefined;
+ const { isHistorySource, readable, producerReads } = createRecall(policy);
+
 	const projected = ctx.sessionManager.buildSessionProjection();
 	if (input.branchEntries.some(entry => entry.type === "context_edit" && entry.replacement !== null))
 		return { unavailable: "pi-tuck does not support replacement context edits" };
@@ -160,6 +161,15 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // that prompt, with its entry ID as its recall pointer, until a user prompt follows it. Text only, so the quote delivers all of it.
     const lastUserAt = entries.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
     const noticeAt = entries.findLastIndex(entry => entry.type === "custom_message");
+    const allEntries = ctx.sessionManager.getEntries();
+    const indices = tuck.buildGlobalIndexById(allEntries);
+    const header = ctx.sessionManager.getHeader();
+    if (!header) throw new Error("Missing native session header");
+    const copied = hasCopiedHistory(header, allEntries);
+    // Refuse to infer a producer when call IDs collide or a receipt has the wrong tool name.
+    const links = copied ? producerReads(branch) : undefined;
+    const resolvable = (entry: SessionEntry) => (!links || entry.type !== "message" ||
+        entry.message.role !== "toolResult" || links.has(entry.id)) && readable(entry) !== undefined;
     const notice = noticeAt > lastUserAt && entries[noticeAt]!.id !== current?.id && resolvable(entries[noticeAt]!) ? entries[noticeAt] : undefined;
     const steerNotice = notice?.type === "custom_message" && isTextOnly(notice.content) && textOf(notice.content).length ? notice : undefined;
     // Anchor the actual first source only; a native omission never promotes a later prompt.
@@ -186,9 +196,6 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // floors are representation constraints; every other source competes by rank.
     const model = ctx.model;
     if (!model) return { unavailable: "pi-tuck needs a model to measure the cut" };
-    const indices = tuck.buildGlobalIndexById(ctx.sessionManager.getEntries());
-    const header = ctx.sessionManager.getHeader();
-    if (!header) throw new Error("Missing native session header");
     const before = measure(projected.messages), room = Math.max(0, model.contextWindow - reserveTokens - 1);
     const minimumOpeningLength = 80, openingLength = Math.max(minimumOpeningLength, Math.floor(Math.sqrt(room * 4)));
     // At most about a thirty-second of the room in tokens, so a small window keeps its cut room (1.12.1).
@@ -199,7 +206,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const channels = promptChannels(entries);
     const ordersAt = (boundary: number, left = Infinity) => channels.length ? promptOutputCandidates([header, ...entries.slice(0, boundary)], indices, resolvable,
         { channels, firstUserId: firstUser?.id, budget: Math.min(left, 2 * firstTurnCap - (firstUser?.type === "message" && firstUser.message.role === "user" && firstUserPosition >= 0 && firstUserPosition < boundary
-            ? Math.min(firstTurnCap, textOf(firstUser.message.content).length) : 0)) }) : undefined;
+            ? Math.min(firstTurnCap, textOf(firstUser.message.content).length) : 0)) }, copied) : undefined;
     const positions = new Map(entries.map((entry, at) => [entry.id, at]));
     const originals = tuck.buildOwnCut(entries.filter(entry => entry.type !== "compaction"), 0);
     if (!originals.ok) return { unavailable: "No eligible original prefix to compile" };
@@ -257,7 +264,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const summaryTokens = (characters: number) => Math.ceil((characters + wrapperCharacters) / 4);
     const lineCost = (records: readonly TranscriptRecord[]) => records.reduce((n, record) => n + serializeRecord(record).length + 1, 0);
     // Working files carried raw in the closing section. Chosen once the boundary is known; until then the suffix is the plain one.
-    let carried: WorkingFile[] = [], suffix = DIALOGUE_SUFFIX;
+    const dialogueSuffix = copied ? forkClosing(DIALOGUE_SUFFIX) : DIALOGUE_SUFFIX;
+    let carried: WorkingFile[] = [], suffix = dialogueSuffix;
     const frameLength = (cost: number, count: number) => TRANSCRIPT_HEADER.length + suffix.length + cost + (count ? 0 : 1);
     const render = (records: TranscriptRecord[]) => (serializeTranscript(records) || TRANSCRIPT_HEADER + "\n") + suffix;
     type Unit = { position: number; index: number; count: number };
@@ -296,9 +304,9 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         const firstTurn = entry.id === firstUser?.id && take === firstTurnCap;
         const records: TranscriptRecord[] = index === undefined && entry.type !== "custom_message" ? [] : take === Infinity || firstTurn
             ? [{ kind: "excerpt", role: entry.type === "custom_message" ? "custom" : "user", ...(index === undefined ? {} : { sourceIndex: index }),
-                text: firstTurn && text.length > take ? shorter(clipText(text, take, { index: index! }), text) : text, sourceTimes,
+                text: firstTurn && text.length > take ? shorter(clipText(text, take, copied ? { entryId: entry.id } : { index: index! }, 0, copied), text) : text, sourceTimes,
                 ...(entry.type === "custom_message" ? { sourceEntryId: entry.id } : {}) }]
-            : userPrefixRecords({ kind: "user", text, originalText: text, startsSource: true, sourceIndex: index }, undefined, take).map(record => ({ ...record, sourceTimes }));
+            : userPrefixRecords({ kind: "user", text, originalText: text, startsSource: true, sourceIndex: index, recallEntryId: copied ? entry.id : undefined }, undefined, take).map(record => ({ ...record, sourceTimes }));
         cached = { records, cost: lineCost(records), whole: take >= text.length || firstTurn && records[0]?.text === text };
         quoteCache.set(key, cached);
         return cached;
@@ -338,8 +346,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // existing summary representation, and the required fresh/native suffix. No historical fill or room target spends reply space.
     if (input.deepest) {
         // The floor carries the outputs prompts asked for (capped at 8,000 characters, or the shared cap of a session with a channel) and closes without claiming lists it does not have.
-        const outputs = ordersAt(floorBoundary) ?? promptOutputCandidates([header, ...entries.slice(0, floorBoundary)], indices, resolvable);
-        const summary = (serializeTranscript([...calibrationHigh.rows, ...outputs]) || TRANSCRIPT_HEADER + "\n") + DEEPEST_SUFFIX;
+        const outputs = ordersAt(floorBoundary) ?? promptOutputCandidates([header, ...entries.slice(0, floorBoundary)], indices, resolvable, undefined, copied);
+        const summary = (serializeTranscript([...calibrationHigh.rows, ...outputs]) || TRANSCRIPT_HEADER + "\n") + (copied ? forkClosing(DEEPEST_SUFFIX) : DEEPEST_SUFFIX);
         const projection = preview(summary, floorBoundary);
         assertNativeToolRounds(projection);
         const after = measure(projection);
@@ -353,7 +361,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         const cached = listCache.get(boundary);
         if (cached) return cached;
         const compacted = entries.slice(0, boundary);
-        const files = ledgerItems(compacted, indices, resolvable, failedCalls, header.cwd), actions = actionItems(compacted, indices, resolvable, failedCalls);
+        const files = ledgerItems(compacted, indices, resolvable, failedCalls, header.cwd, copied), actions = actionItems(compacted, indices, resolvable, failedCalls, copied);
         const lists = { files, actions, records: [...actionRecords(actions), ...ledgerRecords(files)] };
         listCache.set(boundary, lists);
         return lists;
@@ -407,7 +415,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
             if (cost + extra > allowance) continue;
             carried.push(file); cost += extra;
         }
-        suffix = closingSuffix(carried);
+        suffix = copied ? forkClosing(closingSuffix(carried)) : closingSuffix(carried);
     }
     const carriedKeys = new Set(carried.map(file => file.key));
     const maxListLines = Math.max(MAX_LEDGER_LINES, MAX_ACTION_LINES);
@@ -428,7 +436,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         return { ledger, listedKeep };
     };
     let { ledger, listedKeep } = sizeLists(0, 0);
-    const roomAfter = (listed: TranscriptRecord[]) => maxSummaryCharacters - lineCost([...protectedView.kept, ...listed]) - (suffix.length - DIALOGUE_SUFFIX.length);
+    const roomAfter = (listed: TranscriptRecord[]) => maxSummaryCharacters - lineCost([...protectedView.kept, ...listed]) - (suffix.length - dialogueSuffix.length);
     let orders = ordersAt(boundary, roomAfter(ledger));
     // When the lists leave too little room for the newest order, the orders are reserved first and the lists shrink: a list line keeps
     // its recall pointer, a clipped order hides the rules the agent works under (1.16.5).
@@ -446,17 +454,17 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // The tool round the tail boundary passed (the one crossing the tail size) rides in the closing section, so the tail is not left far
     // below its size. It is paid from the summary, up to what the native tail leaves of that size, and is reserved before the dialogue fills.
     let crossingRound: TranscriptRecord | undefined;
-    const summaryRoom = maxSummaryCharacters - fixedCost - (suffix.length - DIALOGUE_SUFFIX.length);
+    const summaryRoom = maxSummaryCharacters - fixedCost - (suffix.length - dialogueSuffix.length);
     const maxBriefChars = Math.max(0, summaryRoom - ordersCost);
     if (boundary === preferredBoundary && (preferredBoundary > originalBoundary || budgetCut) && boundary < entries.length) {
         const crossing = entries.slice(0, boundary).findLastIndex(entry => !(entry.type === "message" && entry.message.role === "toolResult"));
         const tail = crossing < 0 ? 0 : carriedTailTokens(Math.max(nativeAt(originalBoundary), nativeAt(crossing))) - nativeAt(boundary);
         // Like the working set, at most WORKING_SET_SHARE of what the summary may spend beyond its protected rows: the dialogue keeps the rest.
         const size = Math.min(tail, Math.floor(WORKING_SET_SHARE * maxBriefChars / 4));
-        if (size > 0) crossingRound = crossingRoundRecord(entries, boundary, indices, resolvable, size);
+        if (size > 0) crossingRound = crossingRoundRecord(entries, boundary, indices, resolvable, size, copied);
     }
     const crossingCost = crossingRound ? lineCost([crossingRound]) : 0;
-    const compileInput = { messages: sourceRows.map(row => row.message), sourceIndices: sourceRows.map(row => row.index),
+    const compileInput = { copied, messages: sourceRows.map(row => row.message), sourceIndices: sourceRows.map(row => row.index),
         sourceEntryIds: sourceRows.map(row => row.id), sourceTimes: sourceRows.map(row => resolveSourceTime(entries[row.position]!)),
         ranking: { maxBriefChars, mandatorySourceIndices: mandatory } };
     const imageLabels = new Map<number | undefined, Set<string>>();
@@ -518,6 +526,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // sources go, down to a quarter. With no previous pi-tuck summary, a floor summary, or nothing that fits, the whole history is compiled.
     const stableCompile = (): { compiled: ReturnType<typeof tuck.compileDialogue>; carried: boolean } => {
         const whole = () => ({ compiled: tuck.compileDialogue(compileInput), carried: false });
+        // Inherited numbers can name unrelated entries. Rebuild from branch originals.
+        if (copied) return whole();
         const previousAt = entries.findLastIndex(entry => entry.type === "compaction");
         const previous = entries[previousAt];
         const details = previous?.type === "compaction" ? previous.details as { compactor?: string; deepest?: boolean } | undefined : undefined;
@@ -592,7 +602,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const prefix = [header, ...entries.slice(0, boundary)];
     // Outputs a user prompt asked for lead (a message-driven agent's tasks); reads and searches follow, newest result first. One
     // allowance; L2's independent four-item caps and whole-item skips. A channel's outputs are already in, on their own cap.
-    const candidates = [...orders ? [] : promptOutputCandidates(prefix, indices, resolvable), ...[...keptReadCandidates(prefix, indices, resolvable, carriedKeys), ...keptSearchCandidates(prefix, indices, resolvable)]
+    const candidates = [...orders ? [] : promptOutputCandidates(prefix, indices, resolvable, undefined, copied), ...[...keptReadCandidates(prefix, indices, resolvable, carriedKeys), ...keptSearchCandidates(prefix, indices, resolvable)]
         .sort((a, b) => b.sourceIndex! - a.sourceIndex! || Number(a.title === "Kept-search") - Number(b.title === "Kept-search"))];
     for (const record of candidates) {
         if ((counts.get(record.title!) ?? 0) === 4) continue;
@@ -634,7 +644,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     }
     // Plain thinking follows kept reads/searches, output tails and definition maps.
     let thinkingCost = 0;
-    for (const record of thinkingRecords(entries.slice(0, boundary), indices, openingLength)) {
+    for (const record of thinkingRecords(entries.slice(0, boundary), indices, openingLength, copied)) {
         const extra = lineCost([record]);
         if (price(offer.summary.length + crossingCost + thinkingCost + extra, boundary) > target) break;
         thinking.push(record); thinkingCost += extra;

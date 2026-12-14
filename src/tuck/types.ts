@@ -14,7 +14,7 @@ export interface HistoricalReceipt {
 }
 
 /** `startsSource`: the block's original text begins the message's readable text, so an offset into it is a tuck_recall offset into the source. */
-export type NormalizedBlock = { sourceTimes?: Record<number, import("./core/source-time").SourceTime> } & (
+export type NormalizedBlock = { recallEntryId?: string; sourceTimes?: Record<number, import("./core/source-time").SourceTime> } & (
   | { kind: "user"; image?: true; text: string; originalText?: string; sourceIndex?: number; startsSource?: true }
   | { kind: "assistant"; text: string; originalText?: string; sourceIndex?: number; startsSource?: true }
   | { kind: "notice"; text: string; originalText?: string; sourceIndex?: number; sourceEntryId?: string; startsSource?: true }
