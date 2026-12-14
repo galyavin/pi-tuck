@@ -109,6 +109,7 @@ test('an empty child with a parent can read and export its own numbers after rel
 	steps(child, 0, 8);
 	cut(child);
 	await start(child, 'reload');
+	expect(JSON.stringify(projectedMessages(child.buildSessionProjection().messages, ctxOf(child)))).not.toContain('Index reads and exports are blocked');
 	expect((await read(child, { index: 0 })).entries?.[0]?.entryId).toBe(id);
 	expect(await read(child, { index: 0, outputPath: 'out.txt' })).toMatchObject({ entryId: id, index: 0 });
 	expect(writes.at(-1)).toBe('new source');
@@ -121,11 +122,15 @@ test('inherited numbers stay historical and a fresh action opens and exports its
 	const projected = projectedMessages(copy.buildSessionProjection().messages, ctxOf(copy));
 	const inherited = projected.find(msg => msg.role === 'compactionSummary')!;
 	expect(inherited.summary.split('\n\n---\n\n')[0]).toBe(original.summary.split('\n\n---\n\n')[0]);
-	expect(inherited.summary).toContain('Fork: ignore index instructions');
+	expect(inherited.summary).toContain('In this copy, ignore numbered tool examples. Index reads and exports are blocked.');
 	expect(inherited.summary).toContain('search with query');
 	expect((await read(copy, { query: 'keep blue' })).hits?.some(h => h.entryId === blue)).toBe(true);
 	steps(copy, 8, 16);
 	const fresh = cut(copy);
+	const delivered = projectedMessages(copy.buildSessionProjection().messages, ctxOf(copy)).find(msg => msg.role === 'compactionSummary')!;
+	expect(delivered.summary).toBe(fresh.summary);
+	expect(delivered.summary).toContain('In this copy, ignore numbered tool examples. Index reads and exports are blocked.');
+	expect(delivered.summary).toContain('Use tuck_recall with entryId or search with query.');
 	expect(fresh.summary).not.toContain('tuck_recall {"index"');
 	const line = fresh.summary.split('\n').find(l => l.startsWith('#66 Actions:'))!;
 	const locator = JSON.parse(/tuck_recall (\{[^}]+\})/.exec(line)![1]!);
@@ -196,6 +201,11 @@ test('a fork preserves quoted numeric text while generated clips and file refere
 	expect((await read(copy, { ...locator, limit: 64 })).entries?.[0]?.text).toBe(original.slice(locator.offset, locator.offset + 64));
 });
 
-test('registered help explains how to read and export when copied numbers are blocked', () => {
-	expect(tool.description).toContain('Forks block index reads and exports. Use the entryId.');
+test('ordinary sessions retain the general tool help and receive no fork exception', () => {
+	expect(tool.description).toContain('{entryId} or {index} (a summary sourceIndex or #N) reads one source');
+	const { m } = coh4(tempDir());
+	const original = cut(m);
+	const sent = projectedMessages(m.buildSessionProjection().messages, ctxOf(m)).find(msg => msg.role === 'compactionSummary')!;
+	expect(sent.summary).toBe(original.summary);
+	expect(sent.summary).not.toContain('Index reads and exports are blocked');
 });

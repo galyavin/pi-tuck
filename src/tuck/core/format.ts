@@ -25,7 +25,7 @@ export function forkClosing(summary: string): string {
   const at = summary.indexOf(CLOSING_SEPARATOR);
   if (at < 0) return summary;
   const start = at + CLOSING_SEPARATOR.length;
-  const guidance = "Fork: ignore index instructions. Use tuck_recall with entryId or search with query. Export only a verified match. ";
+  const guidance = "In this copy, ignore numbered tool examples. Index reads and exports are blocked. Use tuck_recall with entryId or search with query. Verify before export. ";
   const rules = "Read outputs before rerunning commands. Re-read files before editing or importing";
   for (const original of [WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION, DEEPEST_SUFFIX.slice(CLOSING_SEPARATOR.length)]) {
     if (!summary.startsWith(original, start)) continue;
