@@ -195,3 +195,7 @@ test('a fork preserves quoted numeric text while generated clips and file refere
 	expect(locator.entryId).toBe(commandId);
 	expect((await read(copy, { ...locator, limit: 64 })).entries?.[0]?.text).toBe(original.slice(locator.offset, locator.offset + 64));
 });
+
+test('registered help explains how to read and export when copied numbers are blocked', () => {
+	expect(tool.description).toContain('Forks block index reads and exports. Use the entryId.');
+});
