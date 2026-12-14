@@ -28,9 +28,14 @@ When pi-tuck is active, `tuck_recall` becomes available after a cut on the curre
 { "query": "retry token refresh" }
 ```
 
-Read the original by the hit's `entryId`, or use `{"index": 212}` to follow a `#212` reference in the summary. Pass a search result's `next` value as `continuation` to get the next page. Page long sources with `offset` and `limit` in UTF-16 characters. Use `outputPath` with an `entryId` or `index` to export eligible text through Pi's `write` tool. Recall excludes hidden reasoning and system records.
+Read the original by the hit's `entryId`. In the original session, you can also use `{"index": 212}` to follow a `#212` reference in the summary. Pass a search result's `next` value as `continuation` to get the next page. Page long sources with `offset` and `limit` in UTF-16 characters. Use `outputPath` with an `entryId` or `index` to export eligible text through Pi's `write` tool. Recall excludes hidden reasoning and system records.
 
-A fork can renumber messages. When pi-tuck detects a copy that inherited messages, it refuses all numbered reads and exports, even when the number still points to the right message. New summaries still show numbers. Search with `query` and use the hit’s `entryId` to read or export.
+A fork can renumber messages. When pi-tuck recognizes a copy with inherited history, it blocks all numbered reads and exports, even if a number still points to the right message.
+
+- **New summaries** use the original `entryId` for direct recall in a recognized copy. Use that ID with `tuck_recall`. The `#` labels still identify positions in the summary's source session.
+- **Inherited summaries** can still show numbered examples. Ignore those examples. Search with `query`, check the matching sources, then use the verified `entryId` to read or export. If several hits look alike, check their contents before writing a file.
+
+Entry IDs can take more space than numbers. In a tight window that can leave less room for other text. Rebuilding the dialogue from the copied branch can also change which text carries over.
 
 New empty forks and empty restarts with a parent keep numbered lookups. Older empty restarts with a parent may lack the record that distinguishes them from copies, so pi-tuck may refuse their numbers too. Older in-memory copies without a record of their origin cannot be detected. Their numbers can still point to the wrong text. Use entry IDs there too.
 

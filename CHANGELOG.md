@@ -5,6 +5,13 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.3]
+
+### Fixed
+
+- In recognized forks with inherited history, new summaries give entry IDs for direct recall. Inherited summaries can still show old numbers. Ignore numbered examples in these copies, search with `query` and verify the source before exporting by `entryId`. Numbered reads and exports remain blocked.
+- New empty forks keep numbered lookups. Older empty copies may still lose them, and unrecognized copies can still have misleading numbers. Longer references can leave less space for other text in a tight window.
+
 ## [1.19.2]
 
 ### Fixed
