@@ -111,9 +111,13 @@ export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionCon
    const index = indices.get(entry.targetId); if (index !== undefined) afterCut.add(index);
   }
  }
- const copied = hasCopiedHistory(ctx.sessionManager.getHeader?.(), entries);
  return messages.map(message => {
   if (message.role !== 'compactionSummary' || !splitSummary(message.summary)) return message;
+  // Only our summaries need fork guidance. Never consume a planner header fault
+  // while projecting unrelated messages, or silently assume a missing header is original.
+  const header = ctx.sessionManager.getHeader?.();
+  if (header === null) throw new Error('Missing native session header');
+  const copied = hasCopiedHistory(header, entries);
   const summary = filterCustomQuotes(filterOmittedSummary(message.summary, omitted, entries,
       cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set()), entries, branch, policy);
   return { ...message, summary: copied ? forkClosing(summary) : summary };
