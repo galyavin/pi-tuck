@@ -8,7 +8,7 @@ const state = '{"other":"pending","enabled":false}';
 
 // The large report crosses the native tail boundary. With longer earlier replies,
 // its excerpt no longer fits the summary, but the complete state read still fits.
-function plan(padding: number, changed = false) {
+function plan(padding: number, changed: false | 'prefix' | 'tail' = false) {
  const m = SessionManager.inMemory('/fixture');
  const checked = 'Checked. ' + 'x'.repeat(padding);
  for (let i = 0; i < 6; i++) {
@@ -22,9 +22,9 @@ function plan(padding: number, changed = false) {
   return m.appendMessage({ role: 'toolResult', toolCallId: name, toolName: name, isError: false, content: [{ type: 'text', text }], timestamp: 0 });
  }
  const read = file('read', {}, state);
- if (changed) file('write', { content: '{}' }, 'Saved.');
+ if (changed === 'prefix') file('write', { content: '{}' }, 'Saved.');
  call(m, 'big', 'cat report', 'report line\n'.repeat(2400));
- call(m, 'tail', 'cat detail', 'detail\n'.repeat(1150));
+ call(m, 'tail', changed === 'tail' ? 'touch state.json' : 'cat detail', 'detail\n'.repeat(1150));
  const ctx = ctxOf(m, 32768);
  const measure = (messages: Messages) => projectedConversationTokens(messages, ctx);
  const branchEntries = m.getBranch();
@@ -57,7 +57,7 @@ test('a crossing that fits retains its report alongside the read', () => {
 });
 
 test('unused space cannot restore an obsolete read after a write', () => {
- const { summary } = plan(700, true);
+ const { summary } = plan(700, 'prefix');
  expect(summary).not.toContain('Kept-round:');
  expect(summary).toContain('wrote/edited state.json');
  expect(summary).not.toContain('Kept-read: read state.json');
@@ -93,4 +93,12 @@ test('the native tail can still extend over a round too costly to serialize', ()
  expect(visible).toContain('HOLD-JUNIPER: awaiting approval');
  expect(visible).toContain('END-RECEIPT');
  expect(visible).not.toContain('PINE-OLD');
+});
+
+test('a mutation in the native tail blocks an extra read from the summary prefix', () => {
+ const { summary } = plan(700, 'tail');
+ expect(summary).toContain('read state.json');
+ expect(summary).not.toContain('Kept-round:');
+ expect(summary).not.toContain('Kept-read: read state.json');
+ expect(summary).not.toContain(state);
 });

@@ -718,6 +718,22 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     if (crossingRound && boundary === preferredBoundary && price(offer.summary.length + crossingCost, boundary) <= target) {
         keptResults.unshift(crossingRound);
         offer = assemble(compiled.text, boundary);
+    } else if (crossingRound && boundary === preferredBoundary && !copied && (counts.get("Kept-read") ?? 0) < 4) {
+        // Only now is the round absent from both the native tail and the summary.
+        // Spend its unused room on one whole read without reopening the ordinary fill.
+        // Check the native tail too, since a later mutation can invalidate a prefix read.
+        const valid = new Set(keptReadCandidates([header, ...entries], indices, resolvable, carriedKeys).map(r => r.sourceIndex));
+        for (const record of candidates) {
+            if (record.title !== "Kept-read" || !valid.has(record.sourceIndex) || keptResults.includes(record)) continue;
+            const extra = lineCost([record]);
+            if (keptResultCost + extra > keptResultCap || price(offer.summary.length + extra, boundary) > target) continue;
+            keptResults.push(record);
+            const next = assemble(compiled.text, boundary);
+            const actual = measure(preview(next.summary, boundary));
+            if (actual <= target && actual < before && actual + reserveTokens < model.contextWindow) offer = next;
+            else keptResults.pop();
+            break;
+        }
     }
     const projection = preview(offer.summary, boundary);
     assertNativeToolRounds(projection);
