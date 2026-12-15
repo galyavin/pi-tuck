@@ -196,13 +196,32 @@ test('two delayed deliveries preserve the brief behind its amendment in the same
 	expect(s.kept(4096).map(r => body(r.text!))).toEqual(['Use milliseconds', TASK]);
 });
 
-test('a later failed chain can contain a correction, so keep no earlier wait when that evidence leaves native', () => {
+test('a failed chain following a delay keeps explicit failure attribution before earlier evidence', () => {
 	const s = channel([wake, [delayed, TASK], ['inbox read jade; grep missing file', 'Cancel. File missing.']]);
 	const failure = s.entries.at(-1)!;
 	if (failure.type !== 'message' || failure.message.role !== 'toolResult') throw Error();
 	failure.message.isError = true;
-	expect(s.kept(4096)).toEqual([]);
+	const rows = s.kept(4096);
+	expect(rows.map(r => r.sourceIndex)).toEqual([s.at(2), s.at(1)]);
+	expect(rows[0]?.text).toContain('Failed bash command');
+	expect(body(rows[0]!.text!)).toBe('Cancel. File missing.');
+	expect(promptOutputCandidates(s.entries, s.indices, e => e.id !== failure.id, { channels: s.channels, budget: 4096 })).toEqual([]);
 	const history = s.manager.getBranch();
 	const native = promptOutputCandidates(history.slice(0, -2), s.indices, () => true, { channels: s.channels, budget: 4096, history });
 	expect(native.map(r => r.sourceIndex)).toEqual([s.at(1)]);
+});
+
+test('a clipped failure suppresses the prior wait, and a failure alone never enters the delayed path', () => {
+	const chain: [string, string] = ['inbox read jade; false', 'Cancel'.repeat(5000)];
+	for (const s of [channel([wake, [delayed, TASK], chain]), channel([wake, chain])]) {
+		const failure = s.entries.at(-1)!;
+		if (failure.type !== 'message' || failure.message.role !== 'toolResult') throw Error();
+		failure.message.isError = true;
+		const rows = s.kept(950);
+		if (s.ids.length === 2) expect(rows).toEqual([]);
+		else {
+			expect(rows.map(r => r.sourceIndex)).toEqual([s.at(2)]);
+			expect(rows[0]?.text).toContain(`tuck_recall {"index":${s.at(2)}`);
+		}
+	}
 });

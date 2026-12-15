@@ -79,7 +79,7 @@ function delayedChannel(command: string, channel: string): boolean {
 // Follow original messages across cuts, including the native tail. Only a
 // unique call followed by its own receipt can contribute a delayed delivery.
 function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], waits: ReadonlyMap<string, string>,
-	direct: ReadonlyMap<string, { text: string }>, failures: ReadonlySet<string>, firstUserId?: string) {
+	direct: ReadonlyMap<string, { text: string }>, failures: ReadonlyMap<string, string>, firstUserId?: string) {
 	const called = new Set<string>(), received = new Set<string>(), ambiguous = new Set<string>();
 	const pending = new Set<string>(), open: string[] = [];
 	let declared: string | undefined, users = 0, current = 0;
@@ -98,25 +98,28 @@ function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], wait
 		} else if (m.role === "custom") reset();
 		else if (m.role === "assistant") {
 			for (const part of m.content) {
-				if (part.type !== "toolCall" || !waits.has(part.id)) continue;
+				if (part.type !== "toolCall" || !waits.has(part.id) && !failures.has(part.id)) continue;
 				if (called.has(part.id)) ambiguous.add(part.id);
 				called.add(part.id);
-				if (declared && delayedChannel(waits.get(part.id)!, declared)) pending.add(part.id);
+				if (!declared) continue;
+				const command = failures.get(part.id);
+				if (command !== undefined) {
+					if (open.length && command.length <= 1024 && !/[\r\n]/u.test(command) &&
+						words(command.split(/[|;&<>]|\d>/u)[0]!) === declared) pending.add(part.id);
+				} else if (delayedChannel(waits.get(part.id)!, declared)) pending.add(part.id);
 			}
 			if (m.stopReason === "stop") { reset(); current = 0; }
 		} else if (m.role === "toolResult") {
 			current += direct.get(entry.id)?.text.length ?? 0;
 			const id = m.toolCallId;
-			// A failed command may still contain a correction. Once the failure
-			// leaves native history, keep no delayed evidence from before it.
-			if (failures.has(entry.id)) { open.length = 0; pending.clear(); }
-			if (!waits.has(id)) continue;
+			if (!waits.has(id) && !failures.has(id)) continue;
 			if (received.has(id)) ambiguous.add(id);
 			received.add(id);
 			if (pending.delete(id) && m.toolName === "bash") open.push(id);
+			else if (failures.has(id)) { open.length = 0; pending.clear(); }
 		}
 	}
-	return { open: open.filter(id => !ambiguous.has(id)), reserved: users + current };
+	return { open, ambiguous, reserved: users + current };
 }
 
 /** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
@@ -148,15 +151,16 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		}
 		prompt = undefined;
 	}
-	const output = (entry: SessionEntry | undefined) => {
+	const output = (entry: SessionEntry | undefined, failed = false) => {
 		const sourceIndex = entry && indices.get(entry.id);
-		if (entry?.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError || !isTextOnly(entry.message.content) ||
+		if (entry?.type !== "message" || entry.message.role !== "toolResult" || !!entry.message.isError !== failed || !isTextOnly(entry.message.content) ||
 			sourceIndex === undefined || !resolvable(entry)) return undefined;
 		const text = textOf(entry.message.content);
 		return text.length ? { sourceIndex, text } : undefined;
 	};
-	const record = (command: string, sourceIndex: number, kept: string): TranscriptRecord => ({ kind: "section", title: "Kept-prompt-output", sourceIndex,
-		text: `bash ${words(command)} (matched a recorded command; output as recorded at #${sourceIndex}):\n${kept}` });
+	const record = (command: string, sourceIndex: number, kept: string, failed = false): TranscriptRecord => ({ kind: "section", title: "Kept-prompt-output", sourceIndex,
+		text: failed ? `Failed bash command (possibly mixed output as recorded at #${sourceIndex}): ${command}\n${kept}`
+			: `bash ${words(command)} (matched a recorded command; output as recorded at #${sourceIndex}):\n${kept}` });
 	const records: TranscriptRecord[] = [];
 	if (!orders) {
 		let room = MAX_PROMPT_OUTPUT_CHARACTERS;
@@ -170,7 +174,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		}
 		return records;
 	}
-	const payloads = new Map<string, { command: string; sourceIndex: number; text: string }>(), seen = new Set<string>();
+	const payloads = new Map<string, { command: string; sourceIndex: number; text: string; failed?: boolean }>(), seen = new Set<string>();
 	for (const [id, command] of named) {
 		const entry = results.get(id), found = output(entry);
 		if (!found || seen.has(found.text)) continue;
@@ -179,25 +183,30 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 	let room = Math.max(0, orders.budget);
 	if (waits.size) {
 		const history = orders.history ?? entries;
-		const failures = new Set<string>();
+		const failures = new Map<string, string>();
 		for (const [id, result] of results) {
 			if ((named.has(id) || waits.has(id)) && result.type === "message" &&
-				result.message.role === "toolResult" && result.message.isError) failures.add(result.id);
+				result.message.role === "toolResult" && result.message.isError) failures.set(id, named.get(id) ?? "");
 		}
-		const { open, reserved } = openDeliveries(history, waits, payloads, failures, orders.firstUserId);
+		const { open, ambiguous, reserved } = openDeliveries(history, waits, payloads, failures, orders.firstUserId);
 		let available = room - reserved;
 		for (const id of open.reverse()) {
-			const command = waits.get(id)!, result = results.get(id), found = output(result);
-			if (!result || !found || seen.has(found.text)) continue;
+			// A failed chain can contain a later correction. Never promote a
+			// preceding wait without that evidence when it leaves native history.
+			const failed = failures.has(id);
+			if (ambiguous.has(id)) break;
+			const command = failed ? failures.get(id)! : waits.get(id)!, result = results.get(id), found = output(result, failed);
+			if (!result || !found) break;
+			if (!failed && seen.has(found.text)) continue;
 			seen.add(found.text);
 			// Pay for the escaped row only once it fits. A very large source pays
 			// for just its locator, leaving direct deliveries and user turns intact.
-			const cost = (text: string) => serializeRecord(record(command, found.sourceIndex, text)).length + 1;
+			const cost = (text: string) => serializeRecord(record(command, found.sourceIndex, text, failed)).length + 1;
 			const kept = found.text.length <= available && cost(found.text) <= available
 				? found.text : clipText(found.text, 0, { index: found.sourceIndex });
 			const charge = cost(kept);
 			if (charge > available) break;
-			payloads.set(result.id, { command, sourceIndex: found.sourceIndex, text: kept });
+			payloads.set(result.id, { command, failed, sourceIndex: found.sourceIndex, text: kept });
 			available -= charge;
 			room -= charge - kept.length;
 			if (kept !== found.text) break;
@@ -215,7 +224,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		const spare = room - clipText(text, 0, locator, 0, copied).length;
 		if (text.length > room && records.length && spare <= 0) { older.push({ sourceIndex, id: entry.id }); continue; }
 		const kept = text.length <= room ? text : clipText(text, Math.max(0, spare), locator, 0, copied);
-		records.push(record(command, sourceIndex, kept));
+		records.push(record(command, sourceIndex, kept, payload.failed));
 		room -= Math.min(room, kept.length);
 	}
 	if (older.length) records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex: older[0]!.sourceIndex,

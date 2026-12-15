@@ -9,7 +9,7 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ### Fixed
 
-- Summaries can retain delayed results of a command named by the user while the exchange is open. Direct amendments retain priority within the existing space limit.
+- Summaries can retain delayed results of a command named by the user while the exchange is open. Direct amendments retain priority within the existing space limit. A later failed command can still contain a correction. Its output is marked as possibly mixed and the command as failed.
 
 ## [1.19.5]
 
