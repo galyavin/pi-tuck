@@ -189,11 +189,11 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         cut = cutBefore(cut, latestPosition, prefix);
     }
 
-	if (cut.messages.length !== cut.selectedIds.length || (!cut.compactAll && !entries.some((e) => e.id === cut.firstKeptEntryId)))
+    const beforeRecovery = cut.firstKeptEntryId;
+	if (cut.messages.length !== cut.selectedIds.length || (!cut.compactAll && !entries.some((e) => e.id === beforeRecovery)))
 		throw new Error("pi-tuck returned an invalid source boundary");
     // A pending recovery belongs in the next request only. Never freeze that instruction in a summary.
     const pendingRecovery = isRecovery(branch[latestTurn]) ? entries.findLastIndex(e => e.id === branch[latestTurn]!.id && isRecovery(e)) : -1;
-    const beforeRecovery = cut.firstKeptEntryId;
     if (pendingRecovery >= 0 && (cut.compactAll || entries.findIndex(e => e.id === beforeRecovery) > pendingRecovery)) {
         const prefix = tuck.buildOwnCut(entries.slice(0, pendingRecovery), 0);
         if (!prefix.ok) return { unavailable: "No reducible history before pending recovery" };
