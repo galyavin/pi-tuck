@@ -1,14 +1,21 @@
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { expect, test } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import { projectedConversationTokens, type Messages } from '../src/budget';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { answer, call, ctxOf, reply, say } from './fork-fixture';
+import { setWorkingFileReader } from '../src/working-set';
 
+afterEach(() => setWorkingFileReader());
 const state = '{"other":"pending","enabled":false}';
 
 // The large report crosses the native tail boundary. With longer earlier replies,
 // its excerpt no longer fits the summary, but the complete state read still fits.
-function plan(padding: number, changed: false | 'prefix' | 'tail' = false) {
+function plan(padding: number, changed: false | 'prefix' | 'tail' | 'shell' | 'absent' | 'external' | 'over' = false) {
+ setWorkingFileReader(path => {
+  if (path !== '/fixture/state.json' || changed === 'absent') return undefined;
+  if (changed === 'prefix') return '{}';
+  return changed === 'shell' || changed === 'external' ? '{"other":"replaced"}' : state;
+ });
  const m = SessionManager.inMemory('/fixture');
  const checked = 'Checked. ' + 'x'.repeat(padding);
  for (let i = 0; i < 6; i++) {
@@ -23,10 +30,14 @@ function plan(padding: number, changed: false | 'prefix' | 'tail' = false) {
  }
  const read = file('read', {}, state);
  if (changed === 'prefix') file('write', { content: '{}' }, 'Saved.');
+ if (changed === 'shell') m.appendMessage({role: 'bashExecution', command: 'cp next.json state.json', output: '',
+  exitCode: 0, cancelled: false, truncated: false, timestamp: 0});
  call(m, 'big', 'cat report', 'report line\n'.repeat(2400));
  call(m, 'tail', changed === 'tail' ? 'touch state.json' : 'cat detail', 'detail\n'.repeat(1150));
  const ctx = ctxOf(m, 32768);
- const measure = (messages: Messages) => projectedConversationTokens(messages, ctx);
+ const measure = (messages: Messages) => changed === 'over' &&
+  messages.some(m => m.role === 'compactionSummary' && m.summary.includes('Kept-read: read state.json')) ?
+  4097 : projectedConversationTokens(messages, ctx);
  const branchEntries = m.getBranch();
  const result = tuckObservedDraft(tuck, {
   branchEntries, tokensBefore: measure(m.buildSessionProjection().messages), keepRecentTokens: 4096, protectedPromptEntryId: prompt,
@@ -102,3 +113,12 @@ test('a mutation in the native tail blocks an extra read from the summary prefix
  expect(summary).not.toContain('Kept-read: read state.json');
  expect(summary).not.toContain(state);
 });
+
+test.each(['shell', 'external', 'absent', 'over'] as const)(
+ 'a read needs matching current text and a measured fit (%s)', cause => {
+  const {summary} = plan(700, cause);
+  expect(summary).toContain('read state.json');
+  expect(summary).not.toContain('Kept-round:');
+  expect(summary).not.toContain('Kept-read: read state.json');
+  expect(summary).not.toContain(state);
+ });

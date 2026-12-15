@@ -11,7 +11,10 @@ const MAX_FILE_BYTES = 64 * 1024;
 /** Reads a file's current text, or undefined when it cannot be read. Never throws. */
 export type FileReader = (absolutePath: string) => string | undefined;
 const diskReader: FileReader = path => {
-	try { return statSync(path).size > MAX_FILE_BYTES ? undefined : readFileSync(path, "utf8"); } catch { return undefined; }
+	try {
+		const file = statSync(path);
+		return file.isFile() && file.size <= MAX_FILE_BYTES ? readFileSync(path, "utf8") : undefined;
+	} catch { return undefined; }
 };
 let reader = diskReader;
 /** Test and offline-replay seam: where carried files are checked. Undefined restores the disk. */
@@ -23,6 +26,10 @@ export const readPath = (path: string, cwd: string): string => {
 	if (name === "~") name = homedir(); else if (name.startsWith("~/")) name = homedir() + name.slice(1);
 	return isAbsolute(name) ? name : resolve(cwd, name);
 };
+
+/** A missing or changed file cannot corroborate the recorded text. Never insert text from this check. */
+export const matchesWorkingRead = (path: string, cwd: string, text: string): boolean =>
+	text.length > 0 && reader(readPath(path, cwd)) === text;
 
 export interface WorkingFile { path: string; key: string; reads: number; sourceIndex: number; position: number; text: string }
 /**
@@ -92,7 +99,7 @@ export function workingSetCandidates(entries: readonly SessionEntry[], boundary:
 		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.isError || !isTextOnly(entry.message.content)) continue;
 		const text = textOf(entry.message.content), sourceIndex = indices.get(entry.id);
 		if (!text.length || sourceIndex === undefined || !resolvable(entry)) continue;
-		if (reader(readPath(call.path, cwd)) !== text) { rejected++; continue; }
+		if (!matchesWorkingRead(call.path, cwd, text)) { rejected++; continue; }
 		files.push({ path: call.path, key, reads: count, sourceIndex, position, text });
 	}
 	files.sort((a, b) => b.reads - a.reads || b.position - a.position);

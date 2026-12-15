@@ -9,7 +9,7 @@ import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
 import { MAX_ACTION_LINES, MAX_LEDGER_LINES, actionItems, actionRecords, ledgerItems, ledgerRecords } from "./ledger.js";
 import { crossingRoundRecord, keptReadCandidates, promptChannels, promptOutputCandidates } from "./kept-reads.js";
-import { workingSetCandidates, type WorkingFile } from "./working-set.js";
+import { matchesWorkingRead, workingSetCandidates, type WorkingFile } from "./working-set.js";
 import { keptSearchCandidates } from "./kept-searches.js";
 import { clipText } from "./clip.js";
 import { fileObservations, thinkingRecords } from "./content-observations";
@@ -721,12 +721,19 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     } else if (crossingRound && boundary === preferredBoundary && !copied && (counts.get("Kept-read") ?? 0) < 4) {
         // Only now is the round absent from both the native tail and the summary.
         // Spend its unused room on one whole read without reopening the ordinary fill.
+        // This extra read needs a stable numbered source, so inherited histories stay unchanged.
         // Check the native tail too, since a later mutation can invalidate a prefix read.
         const valid = new Set(keptReadCandidates([header, ...entries], indices, resolvable, carriedKeys).map(r => r.sourceIndex));
         for (const record of candidates) {
             if (record.title !== "Kept-read" || !valid.has(record.sourceIndex) || keptResults.includes(record)) continue;
             const extra = lineCost([record]);
             if (keptResultCost + extra > keptResultCap || price(offer.summary.length + extra, boundary) > target) continue;
+            // Shell commands, custom tools and external edits can change the file without a
+            // recorded edit. Check just this one candidate and use only the recorded text.
+            const file = shownFiles.find(item => item.operation === "read" && item.resolvable && item.locatorIndex === record.sourceIndex);
+            const source = prefix.find(entry => entry.type === "message" && indices.get(entry.id) === record.sourceIndex);
+            if (!file || source?.type !== "message" || source.message.role !== "toolResult" ||
+                !matchesWorkingRead(file.path, header.cwd, textOf(source.message.content))) break;
             keptResults.push(record);
             const next = assemble(compiled.text, boundary);
             const actual = measure(preview(next.summary, boundary));
