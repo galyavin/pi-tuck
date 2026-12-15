@@ -1,4 +1,4 @@
-import { RECOVERY_TYPE, RECOVERY_HISTORY } from "./recovery";
+import { isRecovery, RECOVERY_HISTORY } from "./recovery";
 import { resolveSourceTime, type SourceTime } from "./tuck/core/source-time";
 import { orderByOriginalSource } from "./tuck/core/source-order";
 import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
@@ -84,8 +84,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
 	for (const entry of branch) if (entry.type === "context_edit" && entry.replacement === null) omitted.add(entry.targetId);
 	// Preserve raw order and anchor IDs. Omission placeholders exist only in pi-tuck's input;
 	// Pi previews and persists against the original branch, including its edits.
-	const latestTurn = branch.findLastIndex(e => e.type === "message" && (e.message.role === "assistant" || e.message.role === "user"));
-	const entries: SessionEntry[] = branch.map((e, i) => i < latestTurn && e.type === "custom_message" && e.customType === RECOVERY_TYPE
+	const latestTurn = branch.findLastIndex(e => e.type !== "compaction" && isHistorySource(e));
+	const entries: SessionEntry[] = branch.map((e, i) => i < latestTurn && e.type === "custom_message" && isRecovery(e)
 		? { ...e, content: RECOVERY_HISTORY } : e).filter(isHistorySource).map((e) => omitted.has(e.id)
 		? { type: "label", id: e.id, parentId: e.parentId, timestamp: e.timestamp, targetId: e.id, label: "" } : e);
 	const calibration = tuck.buildOwnCut(entries, 0);
@@ -163,7 +163,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // The newest custom message after the newest user prompt (a background-job notice or another extension's steer) rides whole like
     // that prompt, with its entry ID as its recall pointer, until a user prompt follows it. Text only, so the quote delivers all of it.
     const lastUserAt = entries.findLastIndex(entry => entry.type === "message" && entry.message.role === "user");
-    const noticeAt = entries.findLastIndex(entry => entry.type === "custom_message");
+    // Our own retry must never take the protected slot of a real background notice.
+    const noticeAt = entries.findLastIndex(entry => entry.type === "custom_message" && !isRecovery(entry));
     const allEntries = ctx.sessionManager.getEntries();
     const indices = tuck.buildGlobalIndexById(allEntries);
     const header = ctx.sessionManager.getHeader();
@@ -190,9 +191,17 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
 
 	if (cut.messages.length !== cut.selectedIds.length || (!cut.compactAll && !entries.some((e) => e.id === cut.firstKeptEntryId)))
 		throw new Error("pi-tuck returned an invalid source boundary");
+    // A pending recovery belongs in the next request only. Never freeze that instruction in a summary.
+    const pendingRecovery = isRecovery(branch[latestTurn]) ? entries.findLastIndex(e => e.id === branch[latestTurn]!.id && isRecovery(e)) : -1;
+    if (pendingRecovery >= 0 && (cut.compactAll || entries.findIndex(e => e.id === cut.firstKeptEntryId) > pendingRecovery)) {
+        const prefix = tuck.buildOwnCut(entries.slice(0, pendingRecovery), 0);
+        if (!prefix.ok) return { unavailable: "No reducible history before pending recovery" };
+        cut = cutBefore(cut, pendingRecovery, prefix);
+    }
     const budgetCut = cut.budgetCut;
     let preferredBoundary = cut.compactAll ? entries.length : entries.findIndex(entry => entry.id === cut.firstKeptEntryId);
     let floorBoundary = freshRound ? lastResponse : entries.length;
+    if (pendingRecovery >= 0) floorBoundary = Math.min(floorBoundary, pendingRecovery);
     if (freshBash >= 0) floorBoundary = Math.min(floorBoundary, freshBash);
     if (latestPosition >= 0 && (!latestTextOnly || latestPosition > lastResponse)) floorBoundary = Math.min(floorBoundary, latestPosition);
     // One fill owns the summary and the contiguous native suffix. Protocol/current-input

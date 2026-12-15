@@ -1,3 +1,5 @@
+import { RECOVERY_TYPE, RECOVERY_HISTORY } from '../src/recovery';
+import { ACT_NOW } from '../src/compaction';
 import { expect, test } from 'vitest';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { projectedConversationTokens } from '../src/budget';
@@ -15,8 +17,8 @@ const NOTICE = ["Background job finished (it ran past Pi's 60s deadline and was 
 	'Working directory: /work', RESULT, 'Last lines of output:', ...Array.from({ length: 12 }, (_, i) => `received ${37 * i} chunks`), LAST].join('\n');
 const escaped = (s: string) => JSON.stringify(s).slice(1, -1);
 
-type Shape = { before: number; after: number; size: number; window: number; laterPrompt?: boolean };
-const session = ({ before, after, size, laterPrompt }: Shape) => {
+type Shape = { before: number; after: number; size: number; window: number; laterPrompt?: boolean; recovery?: "expired" | "pending" };
+const session = ({ before, after, size, laterPrompt, recovery }: Shape) => {
 	const cwd = '/softjob', manager = SessionManager.inMemory(cwd);
 	manager.getHeader()!.cwd = cwd;
 	const call = (command: string, text: string, id: string, say?: string) => {
@@ -27,10 +29,12 @@ const session = ({ before, after, size, laterPrompt }: Shape) => {
 	call('make -s fetch', 'moved to the background', 'f0');
 	for (let i = 0; i < before; i++) call(`cat corpus/service-${i}.log`, `log line ${i}\n`.repeat(size), `a${i}`, `Reading file ${i}.`);
 	const id = manager.appendCustomMessageEntry('softjob', NOTICE, true, { command: 'make -s fetch', code: 0 });
+	if (recovery === 'expired') manager.appendCustomMessageEntry(RECOVERY_TYPE, ACT_NOW, true);
 	manager.appendMessage(answer([{ type: 'text', text: 'Fetch finished.' }, { type: 'toolCall', id: 'n', name: 'bash', arguments: { command: 'true' } }], 'toolUse'));
 	manager.appendMessage({ role: 'toolResult', toolCallId: 'n', toolName: 'bash', isError: false, content: [{ type: 'text', text: '' }], timestamp: 0 });
 	if (laterPrompt) manager.appendMessage({ role: 'user', content: 'Now also check the tests.', timestamp: 0 });
 	for (let i = 0; i < after; i++) call(`cat corpus/other-${i}.log`, `other line ${i}\n`.repeat(size), `b${i}`, `Counting file ${i}.`);
+	if (recovery === 'pending') manager.appendCustomMessageEntry(RECOVERY_TYPE, ACT_NOW, true);
 	return { cwd, manager, id };
 };
 const cut = (shape: Shape, deepest = false) => {
@@ -84,4 +88,15 @@ test('a user prompt after the notice ends its protection: it competes like any o
 	const { first, id } = cut({ before: 20, after: 30, size: 150, window: 32000, laterPrompt: true });
 	expect(first.summary).not.toContain(escaped(RESULT));
 	expect(first.summary).not.toContain(JSON.stringify(id));
+});
+
+test.each(['expired', 'pending'] as const)('%s recovery does not displace the real notice at the deepest floor', recovery => {
+ const { first, manager, id } = cut({ before: 20, after: 30, size: 150, window: 32000, recovery }, true);
+ carries(first.summary, id);
+ expect(first.summary).not.toContain(ACT_NOW);
+ expect(first.summary).not.toContain(RECOVERY_HISTORY);
+ if (recovery === 'pending') {
+  manager.appendCompaction(first.summary, first.firstKeptEntryId, 0, first.details, true);
+  expect(manager.buildSessionProjection().messages.at(-1)).toMatchObject({ role: 'custom', content: ACT_NOW });
+ }
 });
