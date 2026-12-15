@@ -102,7 +102,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		return text.length ? { sourceIndex, text } : undefined;
 	};
 	const record = (command: string, sourceIndex: number, kept: string): TranscriptRecord => ({ kind: "section", title: "Kept-prompt-output", sourceIndex,
-		text: `bash ${words(command)} (run as a user prompt asked; output as recorded at #${sourceIndex}):\n${kept}` });
+		text: `bash ${words(command)} (matched a recorded command; output as recorded at #${sourceIndex}):\n${kept}` });
 	const records: TranscriptRecord[] = [];
 	if (!orders) {
 		let room = MAX_PROMPT_OUTPUT_CHARACTERS;

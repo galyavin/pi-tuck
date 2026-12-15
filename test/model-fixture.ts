@@ -28,3 +28,15 @@ export async function scriptedModelRuntime(limits: { contextWindow: number; maxT
  vi.spyOn(runtime, "getAvailableSnapshot").mockReturnValue([model]);
  return runtime;
 }
+
+// Pi 1.10 removed Ring from its offline catalogue. Both fixtures exercise the same
+// reasoning-capable OpenAI completions path. No requests leave the scripted provider.
+export async function completionsFixture() {
+ const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+ const provider = 'ant-ling';
+ for (const id of ['Ring-2.6-1T', 'Ling-3.0-flash']) {
+  const model = runtime.getModel(provider, id);
+  if (model?.api === 'openai-completions' && model.reasoning) return { provider, id };
+ }
+ throw new Error('Missing reasoning completions fixture');
+}

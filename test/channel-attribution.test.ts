@@ -1,0 +1,20 @@
+import {expect,test} from 'vitest';
+import {SessionManager} from '@earendil-works/pi-coding-agent';
+import {say,call,reply,cut} from './fork-fixture';
+test('direct and extended commands receive a neutral match label',()=>{
+ const m=SessionManager.inMemory('/fixture');
+ say(m,'Run: inbox read');
+ call(m,'direct','inbox read','initial notice');
+ reply(m,'Reviewed.');
+ say(m,'Summarize the notice.');
+ call(m,'later','inbox read | tail -2; unrelated --help','other text');
+ for(let i=0;i<5;i++) call(m,'step'+i,'step '+i,'sample data\n'.repeat(2000));
+ reply(m,'Ready.');
+ const rows=cut(m).summary.split('\n').filter(l=>l.includes('Kept-prompt-output:'));
+ expect('matched a recorded command').toHaveLength('run as a user prompt asked'.length);
+ expect(rows.find(l=>l.includes('initial notice'))).toContain('bash inbox read (matched a recorded command;');
+ const row=rows.find(l=>l.includes('unrelated'));
+ expect(row).toContain('matched a recorded command');
+ expect(row).not.toContain('user prompt asked');
+ expect(row).toContain('other text');
+});

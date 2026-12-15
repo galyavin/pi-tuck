@@ -1,3 +1,4 @@
+import { completionsFixture } from './model-fixture';
 import { afterEach, expect, test } from 'vitest';
 import { ACT_NOW_MAX_TOKENS, AUTO_CAP_FLOOR, autoReplyCap, zeroTuningPayload } from '../src/compaction';
 import { serverEfforts } from '../src/config-check';
@@ -30,7 +31,7 @@ test('the payload cap only lowers; the effort mirror copies a template-only effo
 
 test('a reasoning model with a large maxTokens: 32,768 first; a stall there is a full-cap stop, act-now follows, and the next cap doubles', async () => {
  const h = await harness({ at: 'prompt', complete: 0, noHistory: true, noOpening: true, host: 200, systemTokens: 800,
-  model: { provider: 'ant-ling', id: 'Ring-2.6-1T' }, limits: { contextWindow: 262_144, maxTokens: 131_072 }, reserveTokens: 16_384, piRequestPath: true,
+  model: await completionsFixture(), limits: { contextWindow: 262_144, maxTokens: 131_072 }, reserveTokens: 16_384, piRequestPath: true,
   compaction: { requestReserve: undefined }, thinkingOnlyLength: n => n === 1 });
  try {
   expect(h.session.model!.reasoning).toBe(true);

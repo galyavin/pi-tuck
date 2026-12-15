@@ -1,3 +1,4 @@
+import { completionsFixture } from './model-fixture';
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -11,9 +12,9 @@ type Recorded = { content: AssistantMessage['content']; stopReason: AssistantMes
 const recorded: Record<string, Recorded> = JSON.parse(readFileSync(new URL('./fixtures/no-action-replies.json', import.meta.url), 'utf8'));
 const noAction = ['l5-call-in-thinking', 'f5f9-mid-work-stop', '1777-thinking-stop', 'bab7-done-no-summary'] as const;
 
-const run = (reply: (request: number) => Recorded | undefined, extra: Partial<Parameters<typeof harness>[0]> = {}) => harness({
+const run = async (reply: (request: number) => Recorded | undefined, extra: Partial<Parameters<typeof harness>[0]> = {}) => harness({
  at: 'prompt', complete: 0, noHistory: true, noOpening: true, host: 200, systemTokens: 800, toolCalls: () => false,
- model: { provider: 'ant-ling', id: 'Ring-2.6-1T' }, limits: { contextWindow: 131_072, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
+ model: await completionsFixture(), limits: { contextWindow: 131_072, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
  compaction: { requestReserve: undefined }, recordedReply: reply, ...extra });
 const edits = (h: Awaited<ReturnType<typeof run>>) => h.manager.getBranch().filter(e => e.type === 'context_edit').length;
 const sentLast = (h: Awaited<ReturnType<typeof run>>) => h.manager.buildSessionProjection().messages.at(-1);
@@ -98,7 +99,8 @@ test('the length form keeps the act-now path; an empty stop after an act-now is 
  try {
   await h.session.prompt('Do the task');
   expect(h.state.answers.map(a => a.stopReason)).toEqual(['length', 'stop']);
-  expect(h.manager.getBranch().filter(e => e.type === 'message' && e.message.role === 'user').length).toBe(2); // the prompt and the act-now turn
+  expect(h.manager.getBranch().filter(e => e.type === 'message' && e.message.role === 'user').length).toBe(1);
+  expect(h.manager.getBranch().filter(e => e.type === 'custom_message' && e.customType === 'pi-tuck-recovery')).toHaveLength(1);
   expect(h.faults).toEqual([]);
  } finally { await h.cleanup(); }
 });
@@ -120,5 +122,5 @@ test('the streak is read from the log: an operator prompt or a reply that acted 
  const e = [user('task'), reply([{ type: 'toolCall', id: 't', name: 'read', arguments: {} }], 'toolUse'), msg({ role: 'toolResult', toolCallId: 't', content: [] }), empty()];
  expect(firstNoActionInStreak(e, e[3].id)).toBe(true);
  const f = [user('task'), reply([{ type: 'thinking', thinking: 'x' }], 'length'), user(ACT_NOW), empty()];
- expect(firstNoActionInStreak(f, f[3].id)).toBe(false);
+ expect(firstNoActionInStreak(f, f[3].id)).toBe(true);
 });

@@ -1,3 +1,4 @@
+import { completionsFixture } from './model-fixture';
 import { afterEach, expect, test } from 'vitest';
 import { ACT_NOW, ACT_NOW_MAX_TOKENS, actNowPayload } from '../src/compaction';
 import { lowestEffort, serverEfforts } from '../src/config-check';
@@ -31,7 +32,7 @@ test('only the act-now request is rewritten: lowest effort, top level and in tem
 
 const run = async (stalls: number) => {
  const h = await harness({ at: 'prompt', complete: 0, noHistory: true, noOpening: true, host: 200, systemTokens: 800,
-  model: { provider: 'ant-ling', id: 'Ring-2.6-1T' }, limits: { contextWindow: 131_072, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
+  model: await completionsFixture(), limits: { contextWindow: 131_072, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
   compaction: { requestReserve: undefined }, thinkingOnlyLength: n => n <= stalls });
  serverEfforts.set(`${h.session.model!.provider}/${h.session.model!.id}`, MAC_STUDIO);
  return h;

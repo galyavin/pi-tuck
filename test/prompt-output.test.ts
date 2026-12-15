@@ -40,7 +40,7 @@ test('the output of a command a user prompt names stays whole in the summary; ot
 	// The prompt's "Run:" line makes the command a channel, so the summary also carries the agent's own later read of it, newest first.
 	expect(kept.map(r => r.sourceIndex)).toEqual([indices.get(s.later), indices.get(s.task)]);
 	expect(kept[1]!.text).toContain(TASK);
-	expect(kept[1]!.text!.startsWith('bash telex read rw-builder 2>&1 (run as a user prompt asked;')).toBe(true);
+	expect(kept[1]!.text!.startsWith('bash telex read rw-builder 2>&1 (matched a recorded command;')).toBe(true);
 });
 
 test('prompt outputs: the newest four, at most 8,000 output characters in all; the overflow is cut with a recall pointer', () => {
@@ -84,7 +84,7 @@ test('a leading "cd DIR &&" does not hide the command a user prompt names', () =
 	const indices = buildGlobalIndexById(manager.getEntries());
 	const kept = promptOutputCandidates([manager.getHeader()!, ...manager.getBranch()], indices, () => true);
 	expect(kept.map(r => r.sourceIndex)).toEqual([indices.get(id)]);
-	expect(kept[0]!.text!.startsWith('bash cd /work/repo && telex read rw-builder 2>&1 (run as a user prompt asked;')).toBe(true);
+	expect(kept[0]!.text!.startsWith('bash cd /work/repo && telex read rw-builder 2>&1 (matched a recorded command;')).toBe(true);
 });
 
 function channel(turns: (string | [command: string, output: string])[]) {

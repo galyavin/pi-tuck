@@ -70,7 +70,7 @@ test('retry decisions match native Pi for every order of length stop, tool call 
   const at = (kind: number) => order.flatMap((value, index) => value === kind ? [index + 1] : []);
   const h = await build(at(1), { tools: at(2) });
   try {
-   if (!native) (h.extension() as any).sendUserMessage = () => { throw new Error('act-now off for the parity check'); };
+   if (!native) (h.extension() as any).sendMessage = () => { throw new Error('act-now off for the parity check'); };
    if (native) {
     const session = h.session as any;
     session._extensionRunner.extensions.length = 0;

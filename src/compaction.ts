@@ -1,3 +1,4 @@
+import { RECOVERY_TYPE, isRecovery, recoveryHistory } from "./recovery";
 import { textOf } from "./tuck/core/content.js";
 import { PendingCut, StartingPrompt, Run, type CutEntry } from "./run.js";
 import { CUT_REPLY_FLOOR, requestReplyFloor, stoppedReplyRoom, carriesPrompt, thinkingOnlyLength, piContextSafetyMargin, piInputFor, loadPiRequestMath } from "./request-capacity.js";
@@ -74,7 +75,7 @@ export const capStopNotice = (model: string, maxTokens: number, file: string) =>
     `The cap is maxTokens for this model in ${file}. A lower thinking level, or a task that writes to files as it goes, usually helps more than a bigger cap. ` +
     "The unfinished response is saved in the session.";
 /** The follow-up turn sent after a reply that spent its whole output on thinking, with no text or tool call. */
-export const ACT_NOW = "Your last reply used the whole output budget on thinking. Act now: make the next tool call or give the answer, with brief reasoning.";
+export const ACT_NOW = "pi-tuck automatic recovery for this reply only. The last reply exhausted its budget on thinking. Keep the current task and limits. Answer briefly or take the next permitted action.";
 /** The act-now request's reply cap: above the largest real reply seen on mac-studio (18.6k tokens in 476 replies), well under the 32k-65k caps
  * a thinking runaway fills. */
 export const ACT_NOW_MAX_TOKENS = 20_480;
@@ -140,10 +141,10 @@ export function actNowsInARow(branch: readonly SessionEntry[]): number {
     let count = 0;
     for (let i = branch.length - 1; i >= 0; i--) {
         const entry = branch[i]!;
+        if (isRecovery(entry)) { count++; continue; }
         if (entry.type !== "message") continue;
         const message = entry.message;
         if (message.role === "assistant" && (message.stopReason === "stop" || message.stopReason === "toolUse")) break;
-        if (message.role === "user" && textOf(message.content) === ACT_NOW) count++;
     }
     return count;
 }
@@ -163,7 +164,7 @@ export function firstNoActionInStreak(branch: readonly SessionEntry[], replyId: 
         const entry = branch[i]!;
         if (entry.type !== "message") continue;
         const message = entry.message;
-        if (message.role === "user") { if (textOf(message.content) !== ACT_NOW) return true; continue; }
+        if (message.role === "user") return true;
         if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") continue;
         return message.content.some(block => block.type === "toolCall" || block.type === "text" && block.text.trim() !== "");
     }
@@ -454,7 +455,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (body && typeof body === "object" && body.continue_final_message !== undefined) return undefined;
         await pendingCheck;
         const efforts = serverEfforts.get(`${model.provider}/${model.id}`);
-        if (actNowPayload(event.payload, undefined)) {
+        if (actNowPayload(event.payload, undefined) && isRecovery(ctx.sessionManager.getBranch().findLast(e => e.type === "custom_message" || e.type === "message" && e.message.role !== "system"))) {
             const rewritten = actNowPayload(event.payload, lowestEffort(efforts))!;
             ownCap = rewritten.cap;
             return rewritten.payload;
@@ -468,7 +469,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // A verified Ollama window's max_tokens translation happens at the provider boundary (server-capacity.ts), where the request's base is known.
     pi.on("before_provider_request", providerPayload);
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
-    pi.on("message_start", (event, ctx) => { if (event.message.role === "user" && textOf(event.message.content) !== ACT_NOW) rearmLengthRetry(ctx); });
+    pi.on("message_start", (event, ctx) => { if (event.message.role === "user") rearmLengthRetry(ctx); });
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
         if (event.message.stopReason !== "error" && event.message.stopReason !== "length") rearmLengthRetry(ctx);
@@ -632,7 +633,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const saved = messages.some(message => message.role === "system") ? messages :
             [{ role: "system" as const, content: prompt, toolsAdded: shapes, timestamp: 0 }, ...messages];
         const declared = enabled ? historyToolDeclarations(saved, shapes, true) : saved;
-        return asSent([...host, ...(enabled ? projectedMessages(declared, ctx, options.recallPolicy) : declared), ...incoming], clips());
+        return recoveryHistory(asSent([...host, ...(enabled ? projectedMessages(declared, ctx, options.recallPolicy) : declared), ...incoming], clips()));
     };
     const clampAboveRoom = <D extends object>(decision: Decision<D>, ctx: ExtensionContext, room: number, target: number,
         total: (decision: Decision<D>) => number, project: (decision: Decision<D>) => Messages, replan: (target: number) => Decision<D>, deepest: () => Decision<D>): Decision<D> => {
@@ -1213,13 +1214,13 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         try {
             const preview = (untaken ? run?.cut ?? liveCut : liveCut).view(ctx, entries).session;
             const view: ExtensionContext = Object.create(ctx, { sessionManager: { value: preview } });
-            const turn = { role: "user" as const, content: [{ type: "text" as const, text: ACT_NOW }], timestamp: 0 };
+            const turn = { role: "custom" as const, customType: RECOVERY_TYPE, content: ACT_NOW, display: true, timestamp: 0 };
             const messages = projectedRequest(preview.buildSessionProjection().messages, view, hostMessages(ctx), [...event.context.pendingMessages, turn], ctx.getSystemPrompt(), pi.getActiveTools(), false);
             const tokens = requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), messages, ctx.getSystemPrompt()) + conversationTokens(messages);
             const { room, hardLine } = limits(view);
             if (!fits(tokens, hardLine, view) || !options.requestReserve && corrected(tokens, view) > room && piClamp && !requestClamp(messages, view).leavesFloor) return undefined;
         } finally { restore?.(); }
-        try { pi.sendUserMessage(ACT_NOW, { deliverAs: "followUp" }); } catch { return undefined; }
+        try { pi.sendMessage({ customType: RECOVERY_TYPE, content: ACT_NOW, display: true }, { deliverAs: "followUp", triggerTurn: true }); } catch { return undefined; }
         if (untaken) entries = [...(atBoundary(event, ctx, "run-end", false)?.entries ?? event.entries), edit];
         markBoundary(entries);
         return { entries, continue: false };
@@ -1358,7 +1359,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         }
     });
     const projectContext = (messages: Messages, ctx: ExtensionContext, enabled = historyToolsEnabled(ctx)) =>
-        asSent(enabled ? projectedMessages(messages, ctx, options.recallPolicy) : messages, clips());
+        recoveryHistory(asSent(enabled ? projectedMessages(messages, ctx, options.recallPolicy) : messages, clips()));
     // Replace only the saved conversation, preserving other handlers' surrounding messages. At the final guard the saved side is already
     // projected. Replay system state as Pi does after a changed `context` result, so interleaved prompt/tool updates survive the cut too.
     const cutRequest = (messages: Messages, ctx: ExtensionContext, saved = ctx.sessionManager.buildSessionProjection().messages,
@@ -1494,7 +1495,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             if (!active()) return;
             run?.prompt?.id(ctx.sessionManager.getBranch());
             // Before a cut, Pi owns the whole request, including its object identities and system-message serialization.
-            if (!historyToolsEnabled(ctx)) { const sent = asSent(event.messages, clips()); return sent === event.messages ? undefined : { messages: sent }; }
+            if (!historyToolsEnabled(ctx)) { const sent = recoveryHistory(asSent(event.messages, clips())); return sent === event.messages ? undefined : { messages: sent }; }
             access();
             return { messages: projectContext(view(ctx).pending ? cutRequest(event.messages, ctx) : event.messages, ctx) };
         } catch (error) { try { fail(error, ctx); } finally { return historyToolsEnabled(ctx) ? { messages: [] } : undefined; } }

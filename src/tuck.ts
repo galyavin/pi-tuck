@@ -1,3 +1,4 @@
+import { RECOVERY_TYPE, RECOVERY_HISTORY } from "./recovery";
 import { resolveSourceTime, type SourceTime } from "./tuck/core/source-time";
 import { orderByOriginalSource } from "./tuck/core/source-order";
 import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
@@ -83,7 +84,9 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
 	for (const entry of branch) if (entry.type === "context_edit" && entry.replacement === null) omitted.add(entry.targetId);
 	// Preserve raw order and anchor IDs. Omission placeholders exist only in pi-tuck's input;
 	// Pi previews and persists against the original branch, including its edits.
-	const entries: SessionEntry[] = branch.filter(isHistorySource).map((e) => omitted.has(e.id)
+	const latestTurn = branch.findLastIndex(e => e.type === "message" && (e.message.role === "assistant" || e.message.role === "user"));
+	const entries: SessionEntry[] = branch.map((e, i) => i < latestTurn && e.type === "custom_message" && e.customType === RECOVERY_TYPE
+		? { ...e, content: RECOVERY_HISTORY } : e).filter(isHistorySource).map((e) => omitted.has(e.id)
 		? { type: "label", id: e.id, parentId: e.parentId, timestamp: e.timestamp, targetId: e.id, label: "" } : e);
 	const calibration = tuck.buildOwnCut(entries, 0);
 	const chars = (calibration.ok ? calibration.messages.reduce((n, m) => n + estimateSourceMessageChars(m), 0) : 0)

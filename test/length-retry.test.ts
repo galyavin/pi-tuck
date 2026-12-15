@@ -161,13 +161,15 @@ test('act-now count: read from the branch; a cut-off tool call does not reset it
  const reply = (stopReason: string, content: unknown[]) => ({ type: 'message', message: { role: 'assistant', stopReason, content, timestamp: 0 } });
  const stall = reply('length', [{ type: 'thinking', thinking: 'x' }]);
  const cutOff = reply('length', [{ type: 'thinking', thinking: 'x' }, { type: 'toolCall', id: 't', name: 'bash', arguments: {} }]);
+ const recovery = { type: 'custom_message', customType: 'pi-tuck-recovery', content: ACT_NOW };
  const b = (...e: unknown[]) => e as SessionEntry[];
+ expect(actNowsInARow(b(user(ACT_NOW), stall))).toBe(0);
  expect(actNowsInARow(b(user('task'), stall))).toBe(0);
- expect(actNowsInARow(b(user('task'), stall, user(ACT_NOW), cutOff, user(ACT_NOW), stall))).toBe(2);
- expect(actNowsInARow(b(user(ACT_NOW), stall, reply('toolUse', []), stall))).toBe(0);
- expect(actNowsInARow(b(user(ACT_NOW), stall, reply('stop', [{ type: 'text', text: 'ok' }]), user(ACT_NOW), stall))).toBe(1);
+ expect(actNowsInARow(b(user('task'), stall, recovery, cutOff, recovery, stall))).toBe(2);
+ expect(actNowsInARow(b(recovery, stall, reply('toolUse', []), stall))).toBe(0);
+ expect(actNowsInARow(b(recovery, stall, reply('stop', [{ type: 'text', text: 'ok' }]), recovery, stall))).toBe(1);
  // An operator message does not reset it (1.10.0 policy).
- expect(actNowsInARow(b(user(ACT_NOW), stall, user(ACT_NOW), stall, user('continue'), stall))).toBe(2);
+ expect(actNowsInARow(b(recovery, stall, recovery, stall, user('continue'), stall))).toBe(2);
 });
 
 // Operator input queued during the stall becomes the next turn; no act-now is queued behind it.

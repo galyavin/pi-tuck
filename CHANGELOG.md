@@ -5,6 +5,13 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.5]
+
+### Fixed
+
+- New automatic follow-ups after a thinking-only stop identify pi-tuck as their source. The request applies to one reply. Later context marks it as history. A user typing the same text keeps an ordinary user turn. Existing unmarked prompts in older sessions stay unchanged.
+- Summaries describe a matching command without suggesting that the user requested every operation in it. The output and its original lookup stay available under the same limits.
+
 ## [1.19.4]
 
 ### Fixed
