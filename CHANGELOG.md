@@ -5,6 +5,12 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.7]
+
+### Fixed
+
+- After a direct read of a command named by the user, summaries can retain a correction from a later failed command on the same open task. The summary marks the failure. If the correction is too large, it shows the beginning and end, gives the exact range to recall, and lists the earlier task’s lookup index.
+
 ## [1.19.6]
 
 ### Fixed
