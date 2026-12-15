@@ -714,11 +714,15 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         }
         if (boundary !== compiledBoundary) offer = assemble(compiled.text, boundary);
     }
-    // Still the preferred boundary (leftover room did not take the round into the native tail): the round rides in the summary instead.
+    // Only preserve a read still in the native tail of a previously trimmed session.
+    // An older result must not return on successive cuts and crowd out newer work.
+    const previousCut = crossingRound && entries.findLast(e => e.type === "compaction");
+    const nativeStart = previousCut?.firstKeptEntryId ? positions.get(previousCut.firstKeptEntryId) : undefined;
+    // A round that did not move into the native tail has first claim on its reservation.
     if (crossingRound && boundary === preferredBoundary && price(offer.summary.length + crossingCost, boundary) <= target) {
         keptResults.unshift(crossingRound);
         offer = assemble(compiled.text, boundary);
-    } else if (crossingRound && boundary === preferredBoundary && !copied && (counts.get("Kept-read") ?? 0) < 4) {
+    } else if (crossingRound && boundary === preferredBoundary && nativeStart !== undefined && !copied && (counts.get("Kept-read") ?? 0) < 4) {
         // Only now is the round absent from both the native tail and the summary.
         // Spend its unused room on one whole read without reopening the ordinary fill.
         // This extra read needs a stable numbered source, so inherited histories stay unchanged.
@@ -731,7 +735,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
             // Shell commands, custom tools and external edits can change the file without a
             // recorded edit. Check just this one candidate and use only the recorded text.
             const file = shownFiles.find(item => item.operation === "read" && item.resolvable && item.locatorIndex === record.sourceIndex);
-            const source = prefix.find(entry => entry.type === "message" && indices.get(entry.id) === record.sourceIndex);
+            const source = entries.find((entry, i) => i >= nativeStart && i < boundary && entry.type === "message" && indices.get(entry.id) === record.sourceIndex);
             if (!file || source?.type !== "message" || source.message.role !== "toolResult" ||
                 !matchesWorkingRead(file.path, header.cwd, textOf(source.message.content))) break;
             keptResults.push(record);

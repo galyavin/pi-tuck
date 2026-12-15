@@ -10,7 +10,7 @@ const state = '{"other":"pending","enabled":false}';
 
 // The large report crosses the native tail boundary. With longer earlier replies,
 // its excerpt no longer fits the summary, but the complete state read still fits.
-function plan(padding: number, changed: false | 'prefix' | 'tail' | 'shell' | 'absent' | 'external' | 'over' = false) {
+function plan(padding: number, changed: false | 'prefix' | 'tail' | 'shell' | 'absent' | 'external' | 'over' | 'first' | 'older' = false) {
  setWorkingFileReader(path => {
   if (path !== '/fixture/state.json' || changed === 'absent') return undefined;
   if (changed === 'prefix') return '{}';
@@ -29,9 +29,14 @@ function plan(padding: number, changed: false | 'prefix' | 'tail' | 'shell' | 'a
   return m.appendMessage({ role: 'toolResult', toolCallId: name, toolName: name, isError: false, content: [{ type: 'text', text }], timestamp: 0 });
  }
  const read = file('read', {}, state);
+ const readCall = m.getBranch().at(-2)!.id;
  if (changed === 'prefix') file('write', { content: '{}' }, 'Saved.');
  if (changed === 'shell') m.appendMessage({role: 'bashExecution', command: 'cp next.json state.json', output: '',
   exitCode: 0, cancelled: false, truncated: false, timestamp: 0});
+ if (changed !== 'first') {
+  const start = changed === 'older' ? reply(m, 'Inspection complete.') : readCall;
+  m.appendCompaction('Prior work.', start, 12000, {}, true);
+ }
  call(m, 'big', 'cat report', 'report line\n'.repeat(2400));
  call(m, 'tail', changed === 'tail' ? 'touch state.json' : 'cat detail', 'detail\n'.repeat(1150));
  const ctx = ctxOf(m, 32768);
@@ -122,3 +127,10 @@ test.each(['shell', 'external', 'absent', 'over'] as const)(
   expect(summary).not.toContain('Kept-read: read state.json');
   expect(summary).not.toContain(state);
  });
+
+test.each(['first', 'older'] as const)('no extra read on a first cut or from an old prefix (%s)', cause => {
+ const {summary} = plan(700, cause);
+ expect(summary).toContain('read state.json');
+ expect(summary).not.toContain('Kept-read: read state.json');
+ expect(summary).not.toContain(state);
+});

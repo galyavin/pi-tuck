@@ -9,7 +9,7 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ### Fixed
 
-- A large tool result could keep a recent file read out of a summary even when neither the summary nor the retained messages included that result. In original sessions, pi-tuck can now use the unused space for one complete recorded read if the file still contains exactly that text. It keeps the same recent messages and checks the size of the resulting request. Check the current file before editing it.
+- A large tool result could keep a recent file read out of a summary even when neither the summary nor the retained messages included that result. After the first cut in an original session, pi-tuck can now use that space to preserve one complete read still in view if the file still contains exactly that text. It keeps the same recent messages and checks the size of the resulting request. Check the current file before editing it.
 
 ## [1.19.3]
 
