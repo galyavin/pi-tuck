@@ -76,12 +76,18 @@ function delayedChannel(command: string, channel: string): boolean {
 	return !!match && words(match[1]!) === channel;
 }
 
+function commandLead(command: string) {
+	// A leading "cd DIR &&" is not what the prompt names; classifyBash already recognizes it.
+	const rest = classifyBash(command).directory === undefined ? command : command.slice(command.indexOf("&&") + 2);
+	return words(rest.split(/[|;&<>]|\d>/u)[0]!);
+}
+
 // Follow original messages across cuts, including the native tail. Only a
-// unique call followed by its own receipt can contribute a delayed delivery.
+// unique call followed by its own receipt can establish an open delivery.
 function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], waits: ReadonlyMap<string, string>,
-	direct: ReadonlyMap<string, { text: string }>, failures: ReadonlyMap<string, string>, firstUserId?: string) {
+	direct: ReadonlyMap<string, { text: string }>, named: ReadonlyMap<string, string>, failures: ReadonlySet<string>, firstUserId?: string) {
 	const called = new Set<string>(), received = new Set<string>(), ambiguous = new Set<string>();
-	const pending = new Set<string>(), open: string[] = [];
+	const pending = new Set<string>(), open: { id: string; length: number }[] = [];
 	let declared: string | undefined, users = 0, current = 0;
 	const reset = () => { open.length = 0; pending.clear(); declared = undefined; };
 	for (const entry of history) {
@@ -98,28 +104,38 @@ function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], wait
 		} else if (m.role === "custom") reset();
 		else if (m.role === "assistant") {
 			for (const part of m.content) {
-				if (part.type !== "toolCall" || !waits.has(part.id) && !failures.has(part.id)) continue;
+				if (part.type !== "toolCall" || !part.id || !waits.has(part.id) && !named.has(part.id)) continue;
 				if (called.has(part.id)) ambiguous.add(part.id);
 				called.add(part.id);
 				if (!declared) continue;
-				const command = failures.get(part.id);
+				const command = named.get(part.id);
 				if (command !== undefined) {
-					if (open.length && command.length <= 1024 && !/[\r\n]/u.test(command) &&
-						words(command.split(/[|;&<>]|\d>/u)[0]!) === declared) pending.add(part.id);
+					if ((!failures.has(part.id) || open.length) && command.length <= 1024 && !/[\r\n]/u.test(command) &&
+						commandLead(command) === declared) pending.add(part.id);
 				} else if (delayedChannel(waits.get(part.id)!, declared)) pending.add(part.id);
 			}
 			if (m.stopReason === "stop") { reset(); current = 0; }
 		} else if (m.role === "toolResult") {
 			current += direct.get(entry.id)?.text.length ?? 0;
 			const id = m.toolCallId;
-			if (!waits.has(id) && !failures.has(id)) continue;
+			if (!waits.has(id) && !named.has(id)) continue;
 			if (received.has(id)) ambiguous.add(id);
 			received.add(id);
-			if (pending.delete(id) && m.toolName === "bash") open.push(id);
+			const matched = m.isError ? named.has(id) : direct.has(entry.id) || waits.has(id);
+			if (pending.delete(id) && m.toolName === "bash" && matched)
+				open.push({ id, length: direct.get(entry.id)?.text.length ?? 0 });
 			else if (failures.has(id)) { open.length = 0; pending.clear(); }
 		}
 	}
-	return { open, ambiguous, reserved: users + current };
+	// A duplicate discovered in the native tail cannot establish an earlier task.
+	const valid: { id: string; priorDirect: number }[] = [];
+	let eligible = 0;
+	for (const { id, length } of open) {
+		if (ambiguous.has(id) || failures.has(id) && !valid.length) continue;
+		eligible += length;
+		valid.push({ id, priorDirect: eligible });
+	}
+	return { open: valid, reserved: users + current };
 }
 
 /** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
@@ -131,20 +147,22 @@ function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], wait
 export function promptOutputCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
 	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string; history?: readonly SessionEntry[] }, copied = false): TranscriptRecord[] {
 	const results = new Map<string, SessionEntry>(), named = new Map<string, string>();
-	const waits = new Map<string, string>();
+	const waits = new Map<string, string>(), failures = new Set<string>();
 	let prompt: string | undefined;
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role === "user") { prompt = words(textOf(message.content)); continue; }
-		if (message.role === "toolResult") { results.set(message.toolCallId, entry); continue; }
+		if (message.role === "toolResult") {
+			results.set(message.toolCallId, entry);
+			if (message.isError && (named.has(message.toolCallId) || waits.has(message.toolCallId))) failures.add(message.toolCallId);
+			continue;
+		}
 		if (message.role !== "assistant" || prompt === undefined && !orders || isDiscardedResponse(message)) continue;
 		for (const block of message.content) {
 			if (block.type !== "toolCall" || block.name !== "bash" || typeof (block.arguments as { command?: unknown })?.command !== "string") continue;
 			const command = (block.arguments as { command: string }).command;
-			// A leading "cd DIR &&" is not what the prompt names; classifyBash already recognizes it.
-			const rest = classifyBash(command).directory === undefined ? command : command.slice(command.indexOf("&&") + 2);
-			const lead = words(rest.split(/[|;&<>]|\d>/u)[0]!);
+			const lead = commandLead(command);
 			if (lead.includes(" ") && (prompt?.includes(lead) || orders?.channels.some(channel => channel.includes(lead)))) {
 				named.set(block.id, command);
 			} else if (orders && !copied && block.id && /^\s*sleep\s/u.test(command)) waits.set(block.id, command);
@@ -174,42 +192,64 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		}
 		return records;
 	}
-	const payloads = new Map<string, { command: string; sourceIndex: number; text: string; failed?: boolean }>(), seen = new Set<string>();
+	const payloads = new Map<string, { command: string; sourceIndex: number; text: string; failed?: boolean; limit?: number }>(), seen = new Set<string>();
 	for (const [id, command] of named) {
 		const entry = results.get(id), found = output(entry);
 		if (!found || seen.has(found.text)) continue;
 		seen.add(found.text); payloads.set(entry!.id, { command, ...found });
 	}
 	let room = Math.max(0, orders.budget);
-	if (waits.size) {
+	if (!copied && (waits.size || failures.size)) {
 		const history = orders.history ?? entries;
-		const failures = new Map<string, string>();
-		for (const [id, result] of results) {
-			if ((named.has(id) || waits.has(id)) && result.type === "message" &&
-				result.message.role === "toolResult" && result.message.isError) failures.set(id, named.get(id) ?? "");
-		}
-		const { open, ambiguous, reserved } = openDeliveries(history, waits, payloads, failures, orders.firstUserId);
-		let available = room - reserved;
-		for (const id of open.reverse()) {
-			// A failed chain can contain a later correction. Never promote a
-			// preceding wait without that evidence when it leaves native history.
-			const failed = failures.has(id);
-			if (ambiguous.has(id)) break;
-			const command = failed ? failures.get(id)! : waits.get(id)!, result = results.get(id), found = output(result, failed);
-			if (!result || !found) break;
+		const { open, reserved } = openDeliveries(history, waits, payloads, named, failures, orders.firstUserId);
+		let remaining = room - reserved;
+		let amended = false, blocked = false, missing = false;
+		for (const { id, priorDirect } of open.reverse()) {
+			const failed = failures.has(id), result = results.get(id);
+			if (!failed && named.has(id)) {
+				// Protect other channels and newer direct results. A partial
+				// amendment leaves only the earlier brief's index.
+				const payload = result && payloads.get(result.id);
+				if (amended && result && payload) {
+					if (missing) payloads.delete(result.id);
+					else payload.limit = blocked ? 0 : Math.max(0, remaining + priorDirect);
+				}
+				continue;
+			}
+			if (failed) amended = true;
+			const available = remaining + (failed ? priorDirect : 0);
+			const command = failed ? named.get(id)! : waits.get(id)!;
+			const found = !blocked && output(result, failed);
+			if (!result || !found) {
+				blocked = true;
+				if (failed) missing = true;
+				continue;
+			}
 			if (!failed && seen.has(found.text)) continue;
 			seen.add(found.text);
-			// Pay for the escaped row only once it fits. A very large source pays
-			// for just its locator, leaving direct deliveries and user turns intact.
+			// Include escaping, attribution and the exact gap locator in the charge.
 			const cost = (text: string) => serializeRecord(record(command, found.sourceIndex, text, failed)).length + 1;
-			const kept = found.text.length <= available && cost(found.text) <= available
-				? found.text : clipText(found.text, 0, { index: found.sourceIndex });
+			let kept = found.text;
+			if (kept.length > available || cost(kept) > available) {
+				const clip = (n: number) => clipText(found.text, n, { index: found.sourceIndex });
+				let low = 0, high = failed ? Math.min(found.text.length - 1, available) : 0;
+				while (low < high) {
+					const mid = Math.ceil((low + high) / 2);
+					if (cost(clip(mid)) <= available) low = mid;
+					else high = mid - 1;
+				}
+				kept = clip(low);
+			}
 			const charge = cost(kept);
-			if (charge > available) break;
+			if (charge > available) {
+				blocked = true;
+				if (failed) missing = true;
+				continue;
+			}
 			payloads.set(result.id, { command, failed, sourceIndex: found.sourceIndex, text: kept });
-			available -= charge;
+			remaining -= charge;
 			room -= charge - kept.length;
-			if (kept !== found.text) break;
+			if (kept !== found.text) blocked = true;
 		}
 	}
 	const older: { sourceIndex: number; id: string }[] = [];
@@ -221,9 +261,13 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		if (!payload) continue;
 		const { command, sourceIndex, text } = payload;
 		const locator = copied ? { entryId: entry.id } : { index: sourceIndex };
-		const spare = room - clipText(text, 0, locator, 0, copied).length;
-		if (text.length > room && records.length && spare <= 0) { older.push({ sourceIndex, id: entry.id }); continue; }
-		const kept = text.length <= room ? text : clipText(text, Math.max(0, spare), locator, 0, copied);
+		const allowance = Math.min(room, payload.limit ?? room);
+		const spare = allowance - clipText(text, 0, locator, 0, copied).length;
+		if (text.length > allowance && records.length && spare <= 0) { older.push({ sourceIndex, id: entry.id }); continue; }
+		let kept = text.length <= allowance ? text : clipText(text, Math.max(0, spare), locator, 0, copied);
+		// Offset digits can grow after the first estimate.
+		if (payload.limit !== undefined && kept.length > allowance)
+			kept = clipText(text, Math.max(0, spare - (kept.length - allowance)), locator, 0, copied);
 		records.push(record(command, sourceIndex, kept, payload.failed));
 		room -= Math.min(room, kept.length);
 	}

@@ -4,7 +4,7 @@ import { projectedConversationTokens } from '../src/budget';
 import { promptChannels, promptOutputCandidates } from '../src/kept-reads';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { buildGlobalIndexById } from '../src/tuck/core/global-indices';
-import { parseRecords, splitSummary } from '../src/tuck/core/transcript';
+import { parseRecords, serializeRecord, splitSummary } from '../src/tuck/core/transcript';
 
 const answer = (content: unknown[], stopReason = 'stop') => ({ role: 'assistant', content, stopReason,
 	api: 'openai-completions', provider: 'fixture', model: 'fixture', timestamp: 0,
@@ -223,5 +223,96 @@ test('a clipped failure suppresses the prior wait, and a failure alone never ent
 			expect(rows.map(r => r.sourceIndex)).toEqual([s.at(2)]);
 			expect(rows[0]?.text).toContain(`tuck_recall {"index":${s.at(2)}`);
 		}
+	}
+});
+
+const direct = 'inbox read jade';
+function failedAfter(command: string, text: string, task = TASK) {
+	const s = channel([wake, [command, task], [direct + '; false', text]]);
+	const failure = s.entries.at(-1)!;
+	if (failure.type !== 'message' || failure.message.role !== 'toolResult') throw Error();
+	failure.message.isError = true;
+	return s;
+}
+
+for (const command of [direct, delayed]) {
+	test(`a failed amendment after ${command} survives two cuts ahead of the task`, () => {
+		const text = 'Use B.\n' + 'x'.repeat(500);
+		const s = failedAfter(command, text);
+		for (let cut = 0; cut < 2; cut++) {
+			s.manager.appendCompaction('previous', s.ids[2]!, 1000);
+			s.entries.push(s.manager.getBranch().at(-1)!);
+			const rows = s.kept(1400);
+			expect(rows.map(r => r.sourceIndex)).toEqual([s.at(2), s.at(1)]);
+			expect(rows[0]?.text).toContain('Failed bash command');
+			expect(rows.map(r => body(r.text!))).toEqual([text, TASK]);
+		}
+	});
+
+	test(`oversized failed amendment after ${command} identifies the exact missing interval`, () => {
+		const text = 'Use B.' + '"\n'.repeat(24000) + 'End.';
+		const s = failedAfter(command, text);
+		const [row] = s.kept(1400);
+		expect(row?.sourceIndex).toBe(s.at(2));
+		expect(row?.text).toContain('Failed bash command');
+		const kept = body(row!.text!);
+		const head = kept.indexOf('\n[pi-tuck:');
+		const tail = kept.length - kept.lastIndexOf(']\n') - 2;
+		expect(head).toBeGreaterThan(100);
+		expect(tail).toBeGreaterThan(100);
+		expect(kept).toContain(`characters ${head}-${text.length - tail} of ${text.length} are not shown`);
+		expect(kept).toContain(`tuck_recall {"index":${s.at(2)},"offset":${head}}`);
+		expect(kept.slice(0, head) + kept.slice(-tail)).toBe(text.slice(0, head) + text.slice(-tail));
+		expect(serializeRecord(row!).length + 1).toBeLessThanOrEqual(1400);
+	});
+
+	test(`role change or completion closes failed evidence after ${command}`, () => {
+		for (const next of [answer([{ type: 'text', text: 'Finished.' }]), { role: 'user' as const, content: 'Review only.', timestamp: 0 }]) {
+			const s = failedAfter(command, 'Use B.');
+			s.manager.appendMessage(next);
+			const history = s.manager.getBranch();
+			const rows = promptOutputCandidates(s.entries, s.indices, () => true, { channels: s.channels, budget: 4096, history });
+			expect(rows.some(r => r.sourceIndex === s.at(2))).toBe(false);
+		}
+	});
+}
+
+test('a large direct task cannot displace its failed amendment', () => {
+	const text = 'Use B.' + 'x'.repeat(500);
+	const s = failedAfter(direct, text, 'A'.repeat(1400));
+	expect(body(s.kept(1400)[0]!.text!)).toBe(text);
+});
+
+test('a direct task cannot stand alone if the failure is unavailable or its locator cannot fit', () => {
+	const s = failedAfter(direct, 'Use B.'.repeat(8000));
+	expect(s.kept(120)).toEqual([]);
+	expect(promptOutputCandidates(s.entries, s.indices, e => e.id !== s.ids[2], { channels: s.channels, budget: 4096 })).toEqual([]);
+});
+
+test('a different declared channel cannot open a failed result', () => {
+	const s = failedAfter('inbox read ja', 'Use B.');
+	expect(s.kept(1400).map(r => r.sourceIndex)).toEqual([s.at(1)]);
+});
+
+test('a leading cd still opens the channel, a duplicate receipt cannot', () => {
+	const s = failedAfter('cd /repo && inbox read jade', 'Use B.');
+	expect(s.kept(1400).map(r => r.sourceIndex)).toEqual([s.at(2), s.at(1)]);
+	s.entries.push(s.entries.find(e => e.id === s.ids[1])!);
+	expect(s.kept(1400).some(r => r.sourceIndex === s.at(2))).toBe(false);
+});
+
+test('a failed amendment borrows only from older direct work on the open channel', () => {
+	for (const length of [500, 48000]) {
+		const other = 'a'.repeat(600), newer = 'c'.repeat(120);
+		const s = channel(['Run: inbox read blue', ['inbox read blue', other], wake, [direct, 'b'.repeat(1400)],
+			[direct + '; false', 'Use B.' + 'x'.repeat(length)], [direct, newer]]);
+		const failure = s.entries.find(e => e.id === s.ids[4])!;
+		if (failure.type !== 'message' || failure.message.role !== 'toolResult') throw Error();
+		failure.message.isError = true;
+		const rows = s.kept(1600);
+		expect(body(rows[0]!.text!)).toBe(newer);
+		expect(rows[1]?.text).toContain('Failed bash command');
+		expect(body(rows.find(r => r.sourceIndex === s.at(1))!.text!)).toBe(other);
+		if (length === 48000) expect(rows.at(-1)?.text).toContain(`newest first: ${s.at(3)}`);
 	}
 });
