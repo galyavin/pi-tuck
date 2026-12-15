@@ -119,7 +119,7 @@ function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], wait
 			current += direct.get(entry.id)?.text.length ?? 0;
 			const id = m.toolCallId;
 			if (!waits.has(id) && !named.has(id)) continue;
-			if (received.has(id)) ambiguous.add(id);
+			if (received.has(id)) { ambiguous.add(id); continue; }
 			received.add(id);
 			const matched = m.isError ? named.has(id) : direct.has(entry.id) || waits.has(id);
 			if (pending.delete(id) && m.toolName === "bash" && matched)
@@ -131,11 +131,11 @@ function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], wait
 	const valid: { id: string; priorDirect: number }[] = [];
 	let eligible = 0;
 	for (const { id, length } of open) {
-		if (ambiguous.has(id) || failures.has(id) && !valid.length) continue;
+		if (failures.has(id) ? !valid.length : ambiguous.has(id)) continue;
 		eligible += length;
 		valid.push({ id, priorDirect: eligible });
 	}
-	return { open: valid, reserved: users + current };
+	return { open: valid, ambiguous, reserved: users + current };
 }
 
 /** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
@@ -201,7 +201,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 	let room = Math.max(0, orders.budget);
 	if (!copied && (waits.size || failures.size)) {
 		const history = orders.history ?? entries;
-		const { open, reserved } = openDeliveries(history, waits, payloads, named, failures, orders.firstUserId);
+		const { open, ambiguous, reserved } = openDeliveries(history, waits, payloads, named, failures, orders.firstUserId);
 		let remaining = room - reserved;
 		let amended = false, blocked = false, missing = false;
 		for (const { id, priorDirect } of open.reverse()) {
@@ -219,7 +219,15 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 			if (failed) amended = true;
 			const available = remaining + (failed ? priorDirect : 0);
 			const command = failed ? named.get(id)! : waits.get(id)!;
-			const found = !blocked && output(result, failed);
+			// An ambiguous failure blocks its predecessors but cannot supply
+			// evidence. Keep only independently resolvable earlier indices.
+			if (ambiguous.has(id)) { blocked = true; continue; }
+			const found = output(result, failed);
+			if (blocked) {
+				if (amended && !missing && result && found)
+					payloads.set(result.id, { command, ...found, limit: 0 });
+				continue;
+			}
 			if (!result || !found) {
 				blocked = true;
 				if (failed) missing = true;
@@ -232,7 +240,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 			let kept = found.text;
 			if (kept.length > available || cost(kept) > available) {
 				const clip = (n: number) => clipText(found.text, n, { index: found.sourceIndex });
-				let low = 0, high = failed ? Math.min(found.text.length - 1, available) : 0;
+				let low = 0, high = failed ? Math.min(found.text.length - 1, available, MAX_PROMPT_OUTPUT_CHARACTERS / MAX_PROMPT_OUTPUTS) : 0;
 				while (low < high) {
 					const mid = Math.ceil((low + high) / 2);
 					if (cost(clip(mid)) <= available) low = mid;
@@ -263,7 +271,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		const locator = copied ? { entryId: entry.id } : { index: sourceIndex };
 		const allowance = Math.min(room, payload.limit ?? room);
 		const spare = allowance - clipText(text, 0, locator, 0, copied).length;
-		if (text.length > allowance && records.length && spare <= 0) { older.push({ sourceIndex, id: entry.id }); continue; }
+		if (payload.limit === 0 || text.length > allowance && records.length && spare <= 0) { older.push({ sourceIndex, id: entry.id }); continue; }
 		let kept = text.length <= allowance ? text : clipText(text, Math.max(0, spare), locator, 0, copied);
 		// Offset digits can grow after the first estimate.
 		if (payload.limit !== undefined && kept.length > allowance)

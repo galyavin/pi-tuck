@@ -211,7 +211,7 @@ test('a failed chain following a delay keeps explicit failure attribution before
 	expect(native.map(r => r.sourceIndex)).toEqual([s.at(1)]);
 });
 
-test('a clipped failure suppresses the prior wait, and a failure alone never enters the delayed path', () => {
+test('a clipped failure reduces the prior wait to an index, and a failure alone never enters the delayed path', () => {
 	const chain: [string, string] = ['inbox read jade; false', 'Cancel'.repeat(5000)];
 	for (const s of [channel([wake, [delayed, TASK], chain]), channel([wake, chain])]) {
 		const failure = s.entries.at(-1)!;
@@ -220,7 +220,8 @@ test('a clipped failure suppresses the prior wait, and a failure alone never ent
 		const rows = s.kept(950);
 		if (s.ids.length === 2) expect(rows).toEqual([]);
 		else {
-			expect(rows.map(r => r.sourceIndex)).toEqual([s.at(2)]);
+			expect(rows.map(r => r.sourceIndex)).toEqual([s.at(2), s.at(1)]);
+			expect(rows[1]?.text).toContain(`newest first: ${s.at(1)}`);
 			expect(rows[0]?.text).toContain(`tuck_recall {"index":${s.at(2)}`);
 		}
 	}
@@ -316,3 +317,40 @@ test('a failed amendment borrows only from older direct work on the open channel
 		if (length === 48000) expect(rows.at(-1)?.text).toContain(`newest first: ${s.at(3)}`);
 	}
 });
+
+for (const command of [direct, delayed]) {
+	test(`a partial failure after ${command} uses one share and exposes the prior index`, () => {
+		const s = failedAfter(command, 'H'.repeat(24000) + 'T'.repeat(24000));
+		const rows = s.kept(16000);
+		expect(body(rows[0]!.text!)).toMatch(/^H{1000}\n\[pi-tuck: characters 1000-47000 of 48000 .*\]\nT{1000}$/u);
+		expect(rows[1]?.text).toContain(`newest first: ${s.at(1)}`);
+		expect(rows[1]?.text).not.toContain(TASK);
+		const whole = failedAfter(command, 'B'.repeat(5000));
+		expect(body(whole.kept(16000)[0]!.text!)).toBe('B'.repeat(5000));
+	});
+
+	test(`duplicate failed receipt after ${command} leaves only the verified task index`, () => {
+		const s = failedAfter(command, 'Use B.');
+		s.entries.push({ ...s.entries.at(-1)!, id: 'duplicate' } as typeof s.entries[number]);
+		s.indices.set('duplicate', 99);
+		const rows = s.kept(1400);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.text).toContain(`newest first: ${s.at(1)}`);
+		expect(rows[0]?.text).not.toContain(TASK);
+	});
+
+	test(`consecutive failures after ${command} keep newest first and preserve earlier indices`, () => {
+		for (const last of ['C', 'C'.repeat(48000)]) {
+			const s = channel([wake, [command, TASK], [direct + '; false', 'B'], [direct + '; false', last]]);
+			for (const e of s.entries) {
+				if (e.type === 'message' && e.message.role === 'toolResult' && s.ids.slice(2).includes(e.id)) e.message.isError = true;
+			}
+			const rows = s.kept(1400);
+			if (last.length === 1) expect(rows.map(r => body(r.text!))).toEqual(['C', 'B', TASK]);
+			else {
+				expect(rows[0]?.text).toContain(`tuck_recall {"index":${s.at(3)},`);
+				expect(rows[1]?.text).toContain(`newest first: ${s.at(2)}, ${s.at(1)}`);
+			}
+		}
+	});
+}
