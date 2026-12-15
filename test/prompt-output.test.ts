@@ -98,7 +98,7 @@ function channel(turns: (string | [command: string, output: string])[]) {
 	}
 	const entries = [manager.getHeader()!, ...manager.getBranch()], indices = buildGlobalIndexById(manager.getEntries());
 	const kept = (budget: number) => promptOutputCandidates(entries, indices, () => true, { channels: promptChannels(entries), budget, firstUserId: ids[0] });
-	return { ids, indices, kept, at: (i: number) => indices.get(ids[i]!)!, channels: promptChannels(entries) };
+	return { entries, manager, ids, indices, kept, at: (i: number) => indices.get(ids[i]!)!, channels: promptChannels(entries) };
 }
 const body = (text: string) => text.slice(text.indexOf('\n') + 1);
 
@@ -106,7 +106,7 @@ test('a channel: every output of the command a "Run:" line names counts, by its 
 	const s = channel(['Wait for tasks.', 'New telex. Run: `telex read me`', ['telex read me', 'order one'], ['cd /work && telex read me 2>&1 | tail -40', 'order two'],
 		['telex read me', 'order one'], ['telex send me boss done', 'sent'], ['sleep 60; telex read me', 'order three'], ['ls -la', 'files']]);
 	expect(s.channels).toEqual(['telex read me']);
-	expect(s.kept(16000).map(r => [r.sourceIndex, body(r.text!)])).toEqual([[s.at(3), 'order two'], [s.at(2), 'order one']]);
+	expect(s.kept(16000).map(r => [r.sourceIndex, body(r.text!)])).toEqual([[s.at(6), 'order three'], [s.at(3), 'order two'], [s.at(2), 'order one']]);
 });
 
 test('a channel shares one cap, newest first: the newest order is clipped, never skipped; older ones past the cap are listed by recall index', () => {
@@ -136,4 +136,73 @@ test('a channel: user turns after the first take their length from the shared ca
 test('a session with no "Run:" line has no channel: only the first response after the naming prompt counts', () => {
 	const s = channel(['Please run npm test again', ['npm test', 'first run'], ['npm test', 'second run']]);
 	expect(s.channels).toEqual([]);
+});
+
+const wake = 'New task. Run: inbox read jade';
+const delayed = 'sleep 25; inbox read jade 2>&1 | tail -30';
+
+test('literal delay retains the recorded command, unique source and result across unresolved trims', () => {
+	const s = channel([wake, [delayed, TASK], ['ls -l', 'work']]);
+	for (let i = 0; i < 3; i++) {
+		const [row] = s.kept(4096);
+		expect(row?.sourceIndex).toBe(s.at(1));
+		expect(row?.text).toBe(`bash ${delayed} (matched a recorded command; output as recorded at #${s.at(1)}):\n${TASK}`);
+		s.manager.appendCompaction('previous', s.ids[2]!, 1000);
+		s.entries.push(s.manager.getBranch().at(-1)!);
+	}
+	s.manager.appendMessage(answer([{ type: 'text', text: 'Finished.' }]));
+	const history = s.manager.getBranch();
+	expect(promptOutputCandidates(s.entries, s.indices, () => true, { channels: s.channels, budget: 4096, history })).toEqual([]);
+	s.entries.push(history.at(-1)!);
+	expect(s.kept(4096)).toEqual([]);
+});
+
+test('delayed lookup ignores unbound, ambiguous, failed and duplicate sources', () => {
+	for (const cmd of ['echo sleep 25; inbox read jade', 'sleep 1; inbox read jade2', 'sleep 1; inbox read jade; echo ok',
+		'sleep 1 && inbox read jade | other', 'sleep 1 || inbox read jade', 'sleep 1; inbox read $name', 'sleep 1; inbox read jade\nother',
+		'sleep 1; inbox read jade && edit file', 'sleep 1; inbox read jade | tail -2; other']) {
+		expect(channel([wake, [cmd, TASK]]).kept(4096), cmd).toEqual([]);
+	}
+	expect(channel(['Example Run: inbox read jade', [delayed, TASK]]).kept(4096)).toEqual([]);
+	expect(channel([[delayed, TASK], wake]).kept(4096)).toEqual([]);
+	expect(channel([wake, [delayed, TASK], [delayed, TASK]]).kept(4096)).toHaveLength(1);
+	const s = channel([wake, [delayed, TASK]]);
+	const result = s.entries.at(-1)!;
+	if (result.type !== 'message' || result.message.role !== 'toolResult') throw Error();
+	result.message.isError = true;
+	expect(s.kept(4096)).toEqual([]);
+	result.message.isError = false;
+	s.entries.push(result);
+	expect(s.kept(4096)).toEqual([]);
+});
+
+test('a new role or cancellation clears a wait, a direct amendment keeps its context', () => {
+	const s = channel([wake, [delayed, TASK], 'You now review only.', wake, ['sleep 2 && inbox read jade', 'Review only']]);
+	expect(s.kept(4096).map(r => r.sourceIndex)).toEqual([s.at(4)]);
+	expect(channel([wake, [delayed, TASK], 'Cancel the task.']).kept(4096)).toEqual([]);
+	const direct = channel([wake, [delayed, TASK], ['cd /repo && inbox read jade', 'Cancel']]);
+	expect(direct.kept(4096).map(r => body(r.text!))).toEqual(['Cancel', TASK]);
+});
+
+test('oversized escaped delivery keeps its locator without evicting recent direct text', () => {
+	const s = channel([wake, ['inbox read jade', 'keep'.repeat(200)], [delayed, '\n"'.repeat(50000)]]);
+	const rows = s.kept(1400);
+	expect(rows[0]?.text).toContain(`tuck_recall {"index":${s.at(2)}`);
+	expect(body(rows[1]!.text!)).toBe('keep'.repeat(200));
+});
+
+test('two delayed deliveries preserve the brief behind its amendment in the same exchange', () => {
+	const s = channel([wake, [delayed, TASK], wake, [delayed, 'Use milliseconds']]);
+	expect(s.kept(4096).map(r => body(r.text!))).toEqual(['Use milliseconds', TASK]);
+});
+
+test('a later failed chain can contain a correction, so keep no earlier wait when that evidence leaves native', () => {
+	const s = channel([wake, [delayed, TASK], ['inbox read jade; grep missing file', 'Cancel. File missing.']]);
+	const failure = s.entries.at(-1)!;
+	if (failure.type !== 'message' || failure.message.role !== 'toolResult') throw Error();
+	failure.message.isError = true;
+	expect(s.kept(4096)).toEqual([]);
+	const history = s.manager.getBranch();
+	const native = promptOutputCandidates(history.slice(0, -2), s.indices, () => true, { channels: s.channels, budget: 4096, history });
+	expect(native.map(r => r.sourceIndex)).toEqual([s.at(1)]);
 });

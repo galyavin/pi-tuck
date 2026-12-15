@@ -5,6 +5,12 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.6]
+
+### Fixed
+
+- Summaries can retain delayed results of a command named by the user while the exchange is open. Direct amendments retain priority within the existing space limit.
+
 ## [1.19.5]
 
 ### Fixed

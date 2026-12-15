@@ -8,7 +8,7 @@ import { isDiscardedResponse } from "./protocol";
 import { isTextOnly, textOf } from "./tuck/core/content";
 import { readableContentParts } from "./tuck/core/readable-content";
 import { extractPath } from "./tuck/core/tool-args";
-import type { TranscriptRecord } from "./tuck/core/transcript";
+import { serializeRecord, type TranscriptRecord } from "./tuck/core/transcript";
 
 /** Whole successful text reads, newest result first. Mutations invalidate earlier calls even when they fail or have no result. */
 export function keptReadCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
@@ -68,6 +68,57 @@ export function promptChannels(entries: readonly (SessionEntry | SessionHeader)[
 	return entries.flatMap(entry => entry.type === "message" && entry.message.role === "user"
 		? [...textOf(entry.message.content).matchAll(/Run:([^\n]*)/gu)].map(match => words(match[1]!.replace(/`/gu, ""))).filter(Boolean) : []);
 }
+// Recognize a single literal delay followed by one previously declared command.
+// Only a fixed stderr merge and numeric tail are allowed after that command.
+function delayedChannel(command: string, channel: string): boolean {
+	if (command.length > 1024 || /[\r\n]/u.test(command)) return false;
+	const match = /^[ \t]*sleep[ \t]+[0-9]+[ \t]*(?:;|&&)[ \t]*([a-zA-Z0-9_./-]+(?:[ \t]+[a-zA-Z0-9_./-]+)+?)(?:[ \t]+2>&1)?(?:[ \t]*\|[ \t]*tail[ \t]+-[1-9][0-9]*)?[ \t]*$/u.exec(command);
+	return !!match && words(match[1]!) === channel;
+}
+
+// Follow original messages across cuts, including the native tail. Only a
+// unique call followed by its own receipt can contribute a delayed delivery.
+function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], waits: ReadonlyMap<string, string>,
+	direct: ReadonlyMap<string, { text: string }>, failures: ReadonlySet<string>, firstUserId?: string) {
+	const called = new Set<string>(), received = new Set<string>(), ambiguous = new Set<string>();
+	const pending = new Set<string>(), open: string[] = [];
+	let declared: string | undefined, users = 0, current = 0;
+	const reset = () => { open.length = 0; pending.clear(); declared = undefined; };
+	for (const entry of history) {
+		if (entry.type === "custom_message") reset();
+		if (entry.type !== "message") continue;
+		const m = entry.message;
+		if (m.role === "user") {
+			const text = textOf(m.content);
+			if (entry.id !== firstUserId) users += text.length;
+			const channels = /(?:^|[.!?]\s+)Run:/u.test(text) ? promptChannels([entry]) : [];
+			const next = channels.length === 1 ? channels[0] : undefined;
+			if (!next || next !== declared) reset();
+			declared = next;
+		} else if (m.role === "custom") reset();
+		else if (m.role === "assistant") {
+			for (const part of m.content) {
+				if (part.type !== "toolCall" || !waits.has(part.id)) continue;
+				if (called.has(part.id)) ambiguous.add(part.id);
+				called.add(part.id);
+				if (declared && delayedChannel(waits.get(part.id)!, declared)) pending.add(part.id);
+			}
+			if (m.stopReason === "stop") { reset(); current = 0; }
+		} else if (m.role === "toolResult") {
+			current += direct.get(entry.id)?.text.length ?? 0;
+			const id = m.toolCallId;
+			// A failed command may still contain a correction. Once the failure
+			// leaves native history, keep no delayed evidence from before it.
+			if (failures.has(entry.id)) { open.length = 0; pending.clear(); }
+			if (!waits.has(id)) continue;
+			if (received.has(id)) ambiguous.add(id);
+			received.add(id);
+			if (pending.delete(id) && m.toolName === "bash") open.push(id);
+		}
+	}
+	return { open: open.filter(id => !ambiguous.has(id)), reserved: users + current };
+}
+
 /** The output of a command a user prompt names ("New telex. Run: telex read NAME"), from the first response after that prompt, newest
  * first. A message-driven agent receives its tasks this way, as tool results, so these stay whole while older observations go.
  * With `orders` (a session with a channel): every output of a channel's command counts, a later one equal to an earlier one is skipped, and
@@ -75,8 +126,9 @@ export function promptChannels(entries: readonly (SessionEntry | SessionHeader)[
  * output that fits rides whole; the newest is never left out, and one that does not fit keeps the head and tail that do, with a recall
  * locator (clip.ts); once nothing is left, older ones are listed by recall index. */
 export function promptOutputCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
-	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string }, copied = false): TranscriptRecord[] {
+	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string; history?: readonly SessionEntry[] }, copied = false): TranscriptRecord[] {
 	const results = new Map<string, SessionEntry>(), named = new Map<string, string>();
+	const waits = new Map<string, string>();
 	let prompt: string | undefined;
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
@@ -90,7 +142,9 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 			// A leading "cd DIR &&" is not what the prompt names; classifyBash already recognizes it.
 			const rest = classifyBash(command).directory === undefined ? command : command.slice(command.indexOf("&&") + 2);
 			const lead = words(rest.split(/[|;&<>]|\d>/u)[0]!);
-			if (lead.includes(" ") && (prompt?.includes(lead) || orders?.channels.some(channel => channel.includes(lead)))) named.set(block.id, command);
+			if (lead.includes(" ") && (prompt?.includes(lead) || orders?.channels.some(channel => channel.includes(lead)))) {
+				named.set(block.id, command);
+			} else if (orders && !copied && block.id && /^\s*sleep\s/u.test(command)) waits.set(block.id, command);
 		}
 		prompt = undefined;
 	}
@@ -122,8 +176,34 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		if (!found || seen.has(found.text)) continue;
 		seen.add(found.text); payloads.set(entry!.id, { command, ...found });
 	}
-	const older: { sourceIndex: number; id: string }[] = [];
 	let room = Math.max(0, orders.budget);
+	if (waits.size) {
+		const history = orders.history ?? entries;
+		const failures = new Set<string>();
+		for (const [id, result] of results) {
+			if ((named.has(id) || waits.has(id)) && result.type === "message" &&
+				result.message.role === "toolResult" && result.message.isError) failures.add(result.id);
+		}
+		const { open, reserved } = openDeliveries(history, waits, payloads, failures, orders.firstUserId);
+		let available = room - reserved;
+		for (const id of open.reverse()) {
+			const command = waits.get(id)!, result = results.get(id), found = output(result);
+			if (!result || !found || seen.has(found.text)) continue;
+			seen.add(found.text);
+			// Pay for the escaped row only once it fits. A very large source pays
+			// for just its locator, leaving direct deliveries and user turns intact.
+			const cost = (text: string) => serializeRecord(record(command, found.sourceIndex, text)).length + 1;
+			const kept = found.text.length <= available && cost(found.text) <= available
+				? found.text : clipText(found.text, 0, { index: found.sourceIndex });
+			const charge = cost(kept);
+			if (charge > available) break;
+			payloads.set(result.id, { command, sourceIndex: found.sourceIndex, text: kept });
+			available -= charge;
+			room -= charge - kept.length;
+			if (kept !== found.text) break;
+		}
+	}
+	const older: { sourceIndex: number; id: string }[] = [];
 	for (let at = entries.length - 1; at >= 0; at--) {
 		const entry = entries[at]!;
 		if (entry.type !== "message") continue;

@@ -218,7 +218,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // outputs ride in every summary, reserved before the dialogue fills, and no more than `left` characters of the summary's own room.
     const channels = promptChannels(entries);
     const ordersAt = (boundary: number, left = Infinity) => channels.length ? promptOutputCandidates([header, ...entries.slice(0, boundary)], indices, resolvable,
-        { channels, firstUserId: firstUser?.id, budget: Math.min(left, 2 * firstTurnCap - (firstUser?.type === "message" && firstUser.message.role === "user" && firstUserPosition >= 0 && firstUserPosition < boundary
+        { channels, history: entries, firstUserId: firstUser?.id, budget: Math.min(left, 2 * firstTurnCap - (firstUser?.type === "message" && firstUser.message.role === "user" && firstUserPosition >= 0 && firstUserPosition < boundary
             ? Math.min(firstTurnCap, textOf(firstUser.message.content).length) : 0)) }, copied) : undefined;
     const positions = new Map(entries.map((entry, at) => [entry.id, at]));
     const originals = tuck.buildOwnCut(entries.filter(entry => entry.type !== "compaction"), 0);
