@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { win32 } from 'node:path';
 import { expect, test } from 'vitest';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
-import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { convertToLlm, SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { projectedConversationTokens } from '../src/budget';
 import { keptReadCandidates } from '../src/kept-reads';
 import { projectedMessages } from '../src/omissions';
@@ -16,7 +16,7 @@ const answer = (content: unknown[], stopReason = 'stop') => ({ role: 'assistant'
 	api: 'openai-completions', provider: 'fixture', model: 'fixture', timestamp: 0,
 	usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }) as never;
 interface Call { name?: string; path: string; text?: string; content?: ToolResultMessage['content']; isError?: boolean; noResult?: boolean; args?: Record<string, unknown> }
-function fixture(calls: Call[], cwd = '/kept-reads', dialogueCharacters = 0) {
+function fixture(calls: Call[], cwd = '/kept-reads', dialogueCharacters = 0, fillerTool = 'bash') {
 	const manager = SessionManager.inMemory(cwd);
 	manager.getHeader()!.cwd = cwd; // Preserve the simulated recorded cwd, independent of the host's resolve().
 	manager.appendMessage({ role: 'user', content: 'Inspect the recorded files.', timestamp: 0 });
@@ -28,8 +28,8 @@ function fixture(calls: Call[], cwd = '/kept-reads', dialogueCharacters = 0) {
 	});
 	// Large ordinary outputs make the cut useful and keep the reads in its compacted prefix.
 	for (let i = 0; i < 8; i++) {
-		manager.appendMessage(answer([{ type: 'toolCall', id: `b${i}`, name: 'bash', arguments: { command: `step ${i}` } }], 'toolUse'));
-		manager.appendMessage({ role: 'toolResult', toolCallId: `b${i}`, toolName: 'bash', isError: false,
+		manager.appendMessage(answer([{ type: 'toolCall', id: `b${i}`, name: fillerTool, arguments: { command: `step ${i}` } }], 'toolUse'));
+		manager.appendMessage({ role: 'toolResult', toolCallId: `b${i}`, toolName: fillerTool, isError: false,
 			content: [{ type: 'text', text: 'recorded output\n'.repeat(1500) }], timestamp: 0 });
 		manager.appendMessage(answer([{ type: 'text', text: `Finished step ${i}.` + 'x'.repeat(dialogueCharacters) }]));
 	}
@@ -125,7 +125,7 @@ test('a kept read quotes the whole result with the exact header, after Files, on
 	const s = fixture([{ path: 'src/a.ts', text: body }]);
 	const draft = draftOf(s), summary = draft.compaction.summary, records = recordsOf(summary), kept = keptOf(summary);
 	const index = buildGlobalIndexById(s.manager.getEntries()).get(s.results[0]!)!;
-	expect(kept).toEqual([{ kind: 'section', title: 'Kept-read', text: `read src/a.ts (as recorded at #${index}; no write or edit recorded since):\n${body}`, sourceIndex: index }]);
+	expect(kept).toEqual([{ kind: 'section', title: 'Kept-read', text: `read src/a.ts (as recorded at #${index}; text returned by this file read):\n${body}`, sourceIndex: index }]);
 	expect(records.findIndex(r => r.title === 'Kept-read')).toBe(records.findLastIndex(r => r.title === 'Files') + 1);
 	expect(splitSummary(summary)!.body.split('\n').filter(line => line.includes('Kept-read:'))).toEqual([serializeRecord(kept[0]!)]);
 	const recalled = tuckRecall(tuck, s.manager.getEntries(), s.manager.getBranch(), { index }) as { entries: { role: string; text: string }[] };
@@ -339,3 +339,29 @@ test('drafting twice from the same entries gives identical summaries and never c
 	expect(draftOf(s).compaction.summary).toBe(draftOf(s).compaction.summary);
 	expect(JSON.stringify(s.manager.getEntries())).toBe(before);
 });
+
+for (const search of [false, true]) for (const edited of [false, true]) {
+	const title = search ? 'Kept-search' : 'Kept-read';
+	test(`${title} attributes the original result when the tail edits ${edited ? 'its file' : 'another file'}`, () => {
+		const path = 'src/a.ts', command = 'grep needle src/a.ts', body = search ? 'src/a.ts:needle' : 'needle';
+		const s = fixture([search ? { name: 'bash', path, args: { command }, text: body } : { path, text: body }],
+			'/kept-history', 0, 'inspect');
+		const target = edited ? path : 'src/b.ts';
+		s.manager.appendMessage(answer([{ type: 'toolCall', name: 'edit', id: 'tail-edit',
+			arguments: { path: target, oldText: 'needle', newText: 'new value' } }], 'toolUse'));
+		s.manager.appendMessage({ role: 'toolResult', toolCallId: 'tail-edit', toolName: 'edit', isError: false,
+			content: [{ type: 'text', text: `Successfully edited ${target}` }], timestamp: 0 });
+		const d = draftOf(s).compaction;
+		s.manager.appendCompaction(d.summary, d.firstKeptEntryId, d.tokensBefore, d.details);
+		const view = convertToLlm(s.manager.buildSessionProjection().messages);
+		expect(view.some(m => m.role === 'toolResult' && m.toolCallId === 'tail-edit' && !m.isError)).toBe(true);
+		const index = buildGlobalIndexById(s.manager.getEntries()).get(s.results[0]!)!;
+		const heading = search ? `bash ${command} (as recorded at #${index}; output returned when this search command ran)`
+			: `read ${path} (as recorded at #${index}; text returned by this file read)`;
+		const record = recordsOf(d.summary).find(r => r.title === title);
+		expect(record).toMatchObject({ sourceIndex: index, text: heading + ':\n' + body });
+		expect(view.some(m => m.role === 'user' && JSON.stringify(m.content).includes(heading))).toBe(true);
+		const page = tuckRecall(tuck, s.manager.getEntries(), s.manager.getBranch(), { index }) as { entries: { text: string }[] };
+		expect(page.entries[0]?.text).toBe(body);
+	});
+}

@@ -52,7 +52,7 @@ export function keptReadCandidates(entries: readonly (SessionEntry | SessionHead
 		if (!text.length || sourceIndex === undefined || !resolvable(entry)) continue;
 		seen.add(read.key);
 		records.push({ kind: "section", title: "Kept-read", sourceIndex,
-			text: `read ${read.path} (as recorded at #${sourceIndex}; no write or edit recorded since):\n${text}` });
+			text: `read ${read.path} (as recorded at #${sourceIndex}; text returned by this file read):\n${text}` });
 	}
 	return records;
 }

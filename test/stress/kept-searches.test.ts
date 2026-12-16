@@ -39,7 +39,7 @@ for (const mutation of ['none', 'write', 'bash'] as const) {
       const searches = (summary: string) => parseRecords(splitSummary(summary)!.body).filter(record => record.title === 'Kept-search');
       const index = buildGlobalIndexById(h.manager.getEntries()).get(result)!;
       expect(searches(summaries().at(-1)!)).toEqual([{ kind: 'section', title: 'Kept-search', sourceIndex: index,
-        text: `bash cd /work/repo && rg -n implementation src | head -20 (as recorded at #${index}; no file it lists was written or edited since):\n${output}` }]);
+        text: `bash cd /work/repo && rg -n implementation src | head -20 (as recorded at #${index}; output returned when this search command ran):\n${output}` }]);
       const firstCuts = summaries().length;
       if (mutation === 'write') call(h.manager, 'mutation', 'write', { path: '/work/repo/src/a.ts', content: 'changed' }, 'written');
       if (mutation === 'bash') call(h.manager, 'mutation', 'bash', { command: 'npm run build' }, 'built');

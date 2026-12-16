@@ -5,6 +5,12 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.9]
+
+### Fixed
+
+- Kept reads and searches now describe the output of the original tool call. The previous labels could claim a file was unchanged even when a later edit appeared in the same request.
+
 ## [1.19.8]
 
 ### Changed

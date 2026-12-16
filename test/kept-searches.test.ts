@@ -81,7 +81,7 @@ test('a kept search quotes the whole result, exact command and result index, bes
 	const index = buildGlobalIndexById(s.manager.getEntries()).get(s.results[0]!)!;
 	expect(kept.map(r => r.title)).toEqual(['Kept-read', 'Kept-search']);
 	expect(kept[1]).toEqual({ kind: 'section', title: 'Kept-search', sourceIndex: index,
-		text: `bash ${command} (as recorded at #${index}; no file it lists was written or edited since):\n${body}` });
+		text: `bash ${command} (as recorded at #${index}; output returned when this search command ran):\n${body}` });
 	expect(records.findIndex(r => r.title === 'Kept-read')).toBe(records.findLastIndex(r => r.title === 'Files') + 1);
 	expect(splitSummary(draft.compaction.summary)!.body.split('\n').filter(line => line.includes('Kept-search:'))).toEqual([serializeRecord(kept[1]!)]);
 	const recalled = tuckRecall(tuck, s.manager.getEntries(), s.manager.getBranch(), { index }) as { entries: { text: string }[] };

@@ -157,7 +157,7 @@ export function keptSearchCandidates(entries: readonly (SessionEntry | SessionHe
 		})].map(path => pathKey(path, search.parsed.directory ? pathKey(search.parsed.directory, cwd) : undefined));
 		if (mutations.some(mutation => mutation.order > search.order && paths.some(path => searchPathsMatch(path, mutation.path)))) continue;
 		records.push({ kind: "section", title: "Kept-search", sourceIndex,
-			text: `bash ${search.command} (as recorded at #${sourceIndex}; no file it lists was written or edited since):\n${text}` });
+			text: `bash ${search.command} (as recorded at #${sourceIndex}; output returned when this search command ran):\n${text}` });
 	}
 	return records;
 }
