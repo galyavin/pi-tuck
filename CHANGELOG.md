@@ -9,7 +9,7 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ### Changed
 
-- The `tuck_recall` description now explains that pi-tuck trims automatically as needed and that past trims do not measure remaining space.
+- The `tuck_recall` description now explains that pi-tuck trims automatically as needed and that past trims do not show remaining context space.
 
 ## [1.19.7]
 
