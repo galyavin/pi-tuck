@@ -712,7 +712,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 
 	pi.registerTool({
 		name: "tuck_recall", label: "pi-tuck history", parameters: RecallInput,
-        description: "Keyword lookup locates particular text in your current branch. {query} returns ranked passages with read coordinates; punctuation separates words. Pass the returned next as {continuation} unchanged. Knowing an identifier does not itself justify narrowing discovery. {entryId} or {index} (a summary sourceIndex or #N) reads one source, optionally with query, offset and limit in UTF-16 characters (limit defaults to 8000). {} browses history; {around} expands neighbors; {entryId,image} reads an image; outputPath writes an original to a file with the native write tool. Plain thinking is readable; signed, redacted or encrypted reasoning and system records are excluded.",
+        description: "Historical records give no current token balance. pi-tuck can trim automatically more than once. {query} ranks current-branch passages with read coordinates. Punctuation separates words. Pass next unchanged as {continuation}. An ID alone cannot justify narrowing discovery. {entryId} or {index} (summary sourceIndex or #N) reads one source with optional query, offset and limit in UTF-16 characters (default limit 8000). {} browses history. {around} expands neighbors. {entryId,image} reads an image. outputPath writes an original via the native write tool. Plain thinking is readable. Signed, redacted or encrypted reasoning and system records are excluded.",
 		async execute(_id, raw, signal, _update, ctx) {
 			access();
             const input = checkedInput(raw);
