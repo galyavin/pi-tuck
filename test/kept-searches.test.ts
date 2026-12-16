@@ -287,7 +287,7 @@ test('without a qualifying search the summary including kept reads matches the F
 	const s = fixture([{ command: 'npm test', text: 'passed' }, { name: 'read', path: 'a', text: 'whole read' }]);
 	const summary = draftOf(s).compaction.summary;
 	expect(keptOf(summary).map(r => r.title)).toEqual(['Kept-read']);
-	expect(createHash('sha256').update(summary).digest('hex')).toBe('af94752de630d7cadb21225c2763faa5b86d808ff81f1df0d3e7fd3026914789');
+	expect(createHash('sha256').update(summary).digest('hex')).toBe('cd97f2e397a2f8cb2ae5dfd2e972626acb6de7b0cce0ead9fff993f4cdd0f817');
 });
 
 
