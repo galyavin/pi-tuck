@@ -5,6 +5,12 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.8]
+
+### Changed
+
+- The `tuck_recall` description now explains that pi-tuck trims automatically as needed and that past trims do not measure remaining space.
+
 ## [1.19.7]
 
 ### Fixed
