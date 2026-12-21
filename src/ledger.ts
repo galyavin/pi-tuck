@@ -61,14 +61,14 @@ export function ledgerItems(entries: readonly SessionEntry[], indices: ReadonlyM
 
 /** The ledger: a heading, one record per listed path (at most `keep` and the line cap, newest first), then a count of the older ones.
  * Each line carries its own source index, so a later native omission of that entry removes that line only. */
-export function ledgerRecords(items: readonly LedgerItem[], keep = items.length, observations: ReadonlySet<LedgerItem> = new Set()): TranscriptRecord[] {
+export function ledgerRecords(items: readonly LedgerItem[], keep = items.length, observations: ReadonlySet<LedgerItem> = new Set(), available = true): TranscriptRecord[] {
 	const listed = items.slice(0, Math.max(0, Math.min(keep, MAX_LEDGER_LINES)));
 	const line = (text: string, sourceIndex?: number): TranscriptRecord => ({ kind: "section", title: LEDGER_TITLE, text, ...(sourceIndex !== undefined ? { sourceIndex } : {}) });
 	return [line(LEDGER_HEADING),
-		...listed.map(item => line(`- ${item.operation} ${item.path}` + (item.resolvable ? ` (tuck_recall ${JSON.stringify(item.recallEntryId ? { entryId: item.recallEntryId } : { index: item.locatorIndex })})` : "") +
+		...listed.map(item => line(`- ${item.operation} ${item.path}` + (item.resolvable ? ` (${available ? "tuck_recall" : "source"} ${JSON.stringify(item.recallEntryId ? { entryId: item.recallEntryId } : { index: item.locatorIndex })})` : "") +
 			(observations.has(item) && item.definitions ? ` (definitions as of #${item.definitions.sourceIndex}):\n${item.definitions.text}` : ""), item.sourceIndex)),
 		...(items.length ? [] : [line("(none)")]),
-		...(listed.length < items.length ? [line(`+${items.length - listed.length} older files: use tuck_recall`)] : [])];
+		...(listed.length < items.length ? [line(`+${items.length - listed.length} older files${available ? ": use tuck_recall" : " omitted"}`)] : [])];
 }
 
 /** Owner defaults: the newest calls are listed, each on one line of at most this many characters; older ones are counted. */
@@ -112,13 +112,13 @@ export function actionItems(entries: readonly SessionEntry[], indices: ReadonlyM
 
 /** The action trail: a heading, one record per listed call (at most `keep` and the line cap), then a count of the older ones; nothing
  * when there were no such calls. Each line carries its own source index, as the file ledger's do. */
-export function actionRecords(items: readonly ActionItem[], keep = items.length, observations: ReadonlySet<ActionItem> = new Set()): TranscriptRecord[] {
+export function actionRecords(items: readonly ActionItem[], keep = items.length, observations: ReadonlySet<ActionItem> = new Set(), available = true): TranscriptRecord[] {
 	if (!items.length) return [];
 	const listed = items.slice(0, Math.max(0, Math.min(keep, MAX_ACTION_LINES)));
 	const line = (text: string, sourceIndex?: number): TranscriptRecord => ({ kind: "section", title: ACTIONS_TITLE, text, ...(sourceIndex !== undefined ? { sourceIndex } : {}) });
 	return [line(ACTIONS_HEADING),
 		...listed.map(item => line(`- ${item.text}` + (item.failed ? " (failed)" : "") +
-			(item.resolvable ? item.recallEntryId ? ` (tuck_recall ${JSON.stringify({ entryId: item.recallEntryId })})` : ` (output: tuck_recall {"index":${item.sourceIndex}})` : "") +
+			(item.resolvable ? item.recallEntryId ? ` (${available ? "tuck_recall" : "source"} ${JSON.stringify({ entryId: item.recallEntryId })})` : ` (output: ${available ? "tuck_recall" : "source"} {"index":${item.sourceIndex}})` : "") +
 			(observations.has(item) && item.outputTail ? ` (output tail):\n${item.outputTail}` : ""), item.sourceIndex)),
-		...(listed.length < items.length ? [line(`+${items.length - listed.length} older calls: use tuck_recall`)] : [])];
+		...(listed.length < items.length ? [line(`+${items.length - listed.length} older calls${available ? ": use tuck_recall" : " omitted"}`)] : [])];
 }

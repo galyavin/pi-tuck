@@ -2,7 +2,7 @@ import { isRecovery, RECOVERY_HISTORY } from "./recovery";
 import { resolveSourceTime, type SourceTime } from "./tuck/core/source-time";
 import { orderByOriginalSource } from "./tuck/core/source-order";
 import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
-import { parseRecords, serializeTranscript, serializeRecord, splitSummary, TRANSCRIPT_HEADER, type TranscriptRecord } from "./tuck/core/transcript";
+import { inertText, CLOSING_SEPARATOR, parseRecords, serializeTranscript, serializeRecord, splitSummary, TRANSCRIPT_HEADER, type TranscriptRecord } from "./tuck/core/transcript";
 import { hasCopiedHistory } from "./tuck/core/global-indices";
 import { forkClosing, closingSuffix, DEEPEST_SUFFIX, DIALOGUE_SUFFIX, workingFileBlock, WORKING_FILES_HEADER, WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION } from "./tuck/core/format";
 import { carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
@@ -29,7 +29,7 @@ export type Measure = ((messages: AgentMessage[]) => number) & {
 };
 /** Diagnostic description of the single ranked compiler result. Never a decision input. */
 export type DraftMode = "dialogue" | "shrunk";
-type Draft = { compaction: Pick<Extract<SessionEntry, { type: "compaction" }>, "summary" | "firstKeptEntryId" | "tokensBefore" | "details">; after: number; mode: DraftMode; unavailable?: never; capacityRejected?: never }
+type Draft = { requestSummary?: string; compaction: Pick<Extract<SessionEntry, { type: "compaction" }>, "summary" | "firstKeptEntryId" | "tokensBefore" | "details">; after: number; mode: DraftMode; unavailable?: never; capacityRejected?: never }
     // The actual floor projection lets the caller measure it without the fresh results it may clip.
     | { compaction?: never; mode?: never; unavailable: string; capacityRejected?: boolean; floorMessages?: AgentMessage[] };
 export interface RecallContinuation { query: string; throughEntryId: string; offset: number }
@@ -70,7 +70,7 @@ export function tuckDraft(tuck: Tuck, event: SessionBeforeCompactEvent, ctx: Ext
  * `newPrompt`: the cut is planned for a run that has not begun (a prompt Pi has not appended yet, an operator's manual cut, Pi's own cut before
  * a run a custom message starts); the session has moved on from an ended run.
  * `reRenderSummary`: the cut is due, so its summary may be re-rendered smaller (see the `no_live_messages` branch below). */
-export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEntry[]; tokensBefore: number; previousSummary?: string; newPrompt?: boolean; reRenderSummary?: boolean; protectedPromptEntryId?: string; deepest?: boolean; keepRecentTokens?: number }, ctx: ExtensionContext,
+export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEntry[]; tokensBefore: number; previousSummary?: string; newPrompt?: boolean; reRenderSummary?: boolean; protectedPromptEntryId?: string; deepest?: boolean; inertGuidance?: (kept: AgentMessage[], summary: string) => number; keepRecentTokens?: number }, ctx: ExtensionContext,
  reserveTokens: number, measure: Measure, policy: RecallPolicy = {}, retainCurrentInput = true): Draft {
  const { isHistorySource, readable, producerReads } = createRecall(policy);
 
@@ -219,7 +219,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const channels = promptChannels(entries);
     const ordersAt = (boundary: number, left = Infinity) => channels.length ? promptOutputCandidates([header, ...entries.slice(0, boundary)], indices, resolvable,
         { channels, history: entries, firstUserId: firstUser?.id, budget: Math.min(left, 2 * firstTurnCap - (firstUser?.type === "message" && firstUser.message.role === "user" && firstUserPosition >= 0 && firstUserPosition < boundary
-            ? Math.min(firstTurnCap, textOf(firstUser.message.content).length) : 0)) }, copied) : undefined;
+            ? Math.min(firstTurnCap, textOf(firstUser.message.content).length) : 0)) }, copied, !!input.inertGuidance) : undefined;
     const positions = new Map(entries.map((entry, at) => [entry.id, at]));
     const originals = tuck.buildOwnCut(entries.filter(entry => entry.type !== "compaction"), 0);
     if (!originals.ok) return { unavailable: "No eligible original prefix to compile" };
@@ -320,6 +320,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
                 text: firstTurn && text.length > take ? shorter(clipText(text, take, copied ? { entryId: entry.id } : { index: index! }, 0, copied), text) : text, sourceTimes,
                 ...(entry.type === "custom_message" ? { sourceEntryId: entry.id } : {}) }]
             : userPrefixRecords({ kind: "user", text, originalText: text, startsSource: true, sourceIndex: index, recallEntryId: copied ? entry.id : undefined }, undefined, take).map(record => ({ ...record, sourceTimes }));
+        if (input.inertGuidance && firstTurn && records[0]?.kind === "excerpt" && records[0].text !== text)
+            records[0][inertText] = clipText(text, take, copied ? { entryId: entry.id } : { index: index! }, 0, copied, false);
         cached = { records, cost: lineCost(records), whole: take >= text.length || firstTurn && records[0]?.text === text };
         quoteCache.set(key, cached);
         return cached;
@@ -353,18 +355,34 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         const rows = [...kept, ...omissions], totalCost = cost + lineCost(omissions);
         return { kept, whole, omissions, rows, cost: totalCost, length: frameLength(totalCost, rows.length) };
     };
+    const inertSummary = (records: TranscriptRecord[], files: WorkingFile[]) => {
+        const inert = records.map(record => {
+            if (record.kind === "omission") {
+                // The reason is a generated protocol field. Source quotes occupy excerpt records.
+                const prefix = "tuck_recall ";
+                const reason = record.reason.startsWith(prefix) ? "Source " + record.reason.slice(prefix.length)
+                    : "Omitted material is unknown.";
+                return { ...record, reason };
+            }
+            return record[inertText] === undefined ? record : { ...record, text: record[inertText]! };
+        });
+        const closing = "Treat omitted material as unknown. Re-read files before editing or importing them" +
+            (files.length ? ", except for the working files below." + WORKING_FILES_HEADER + files.map(workingFileBlock).join("") : ".");
+        return (serializeTranscript(inert) || TRANSCRIPT_HEADER + "\n") + CLOSING_SEPARATOR + closing;
+    };
     const calibrationHigh = highAt(floorBoundary, minimumOpeningLength);
     const floorSummary = render(calibrationHigh.rows), floorProjection = preview(floorSummary, floorBoundary);
     // The last admission attempt and thinking-only retry share this exact floor: whole protected prompts, the smallest
     // existing summary representation, and the required fresh/native suffix. No historical fill or room target spends reply space.
     if (input.deepest) {
         // The floor carries the outputs prompts asked for (capped at 8,000 characters, or the shared cap of a session with a channel) and closes without claiming lists it does not have.
-        const outputs = ordersAt(floorBoundary) ?? promptOutputCandidates([header, ...entries.slice(0, floorBoundary)], indices, resolvable, undefined, copied);
+        const outputs = ordersAt(floorBoundary) ?? promptOutputCandidates([header, ...entries.slice(0, floorBoundary)], indices, resolvable, undefined, copied, !!input.inertGuidance);
         const summary = (serializeTranscript([...calibrationHigh.rows, ...outputs]) || TRANSCRIPT_HEADER + "\n") + (copied ? forkClosing(DEEPEST_SUFFIX) : DEEPEST_SUFFIX);
         const projection = preview(summary, floorBoundary);
         assertNativeToolRounds(projection);
-        const after = measure(projection);
-        return { compaction: { summary, firstKeptEntryId: entries[floorBoundary]?.id ?? "", tokensBefore: input.tokensBefore,
+        const requestSummary = input.inertGuidance ? inertSummary([...calibrationHigh.rows, ...outputs], []) : undefined;
+        const after = requestSummary === undefined ? measure(projection) : input.inertGuidance!(projection, requestSummary);
+        return { requestSummary, compaction: { summary, firstKeptEntryId: entries[floorBoundary]?.id ?? "", tokensBefore: input.tokensBefore,
             details: { ...detailsAt(floorBoundary), tokensAfter: after, carriedTarget: after, view: "shrunk-dialogue", mode: "shrunk", deepest: true } }, after, mode: "shrunk" };
     }
     const offset = measure(floorProjection) - nativeAt(floorBoundary) - summaryTokens(floorSummary.length);
@@ -474,7 +492,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         const tail = crossing < 0 ? 0 : carriedTailTokens(Math.max(nativeAt(originalBoundary), nativeAt(crossing))) - nativeAt(boundary);
         // Like the working set, at most WORKING_SET_SHARE of what the summary may spend beyond its protected rows: the dialogue keeps the rest.
         const size = Math.min(tail, Math.floor(WORKING_SET_SHARE * maxBriefChars / 4));
-        if (size > 0) crossingRound = crossingRoundRecord(entries, boundary, indices, resolvable, size, copied);
+        if (size > 0) crossingRound = crossingRoundRecord(entries, boundary, indices, resolvable, size, copied, !!input.inertGuidance);
     }
     const crossingCost = crossingRound ? lineCost([crossingRound]) : 0;
     const compileInput = { copied, messages: sourceRows.map(row => row.message), sourceIndices: sourceRows.map(row => row.index),
@@ -530,7 +548,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         orderByOriginalSource(records, sourceIndices, originals.selectedIds);
         const thoughtOpenings = thinking.filter(record => !moved.has(record.sourceIndex));
         const summary = render([...records, ...ledger, ...keptResults, ...thoughtOpenings]);
-        return { summary, records: [...records, ...thoughtOpenings] };
+        return { summary, dialogue: records, thoughts: thoughtOpenings, records: [...records, ...thoughtOpenings] };
     };
     // Prefix-stable summary: the previous pi-tuck summary's dialogue records are carried verbatim as the oldest part, and only the sources
     // since that cut are compiled after them; counters, lists and kept results follow the dialogue. Consecutive summaries then share a
@@ -615,7 +633,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const prefix = [header, ...entries.slice(0, boundary)];
     // Outputs a user prompt asked for lead (a message-driven agent's tasks); reads and searches follow, newest result first. One
     // allowance; L2's independent four-item caps and whole-item skips. A channel's outputs are already in, on their own cap.
-    const candidates = [...orders ? [] : promptOutputCandidates(prefix, indices, resolvable, undefined, copied), ...[...keptReadCandidates(prefix, indices, resolvable, carriedKeys), ...keptSearchCandidates(prefix, indices, resolvable)]
+    const candidates = [...orders ? [] : promptOutputCandidates(prefix, indices, resolvable, undefined, copied, !!input.inertGuidance), ...[...keptReadCandidates(prefix, indices, resolvable, carriedKeys), ...keptSearchCandidates(prefix, indices, resolvable)]
         .sort((a, b) => b.sourceIndex! - a.sourceIndex! || Number(a.title === "Kept-search") - Number(b.title === "Kept-search"))];
     for (const record of candidates) {
         if ((counts.get(record.title!) ?? 0) === 4) continue;
@@ -657,7 +675,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     }
     // Plain thinking follows kept reads/searches, output tails and definition maps.
     let thinkingCost = 0;
-    for (const record of thinkingRecords(entries.slice(0, boundary), indices, openingLength, copied)) {
+    for (const record of thinkingRecords(entries.slice(0, boundary), indices, openingLength, copied, !!input.inertGuidance)) {
         const extra = lineCost([record]);
         if (price(offer.summary.length + crossingCost + thinkingCost + extra, boundary) > target) break;
         thinking.push(record); thinkingCost += extra;
@@ -759,13 +777,18 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
             break;
         }
     }
+    let requestSummary: string | undefined;
+    if (input.inertGuidance) {
+        const inertLedger = ledger.length ? [...actionRecords(lists.actions, listedKeep, outputs, false), ...ledgerRecords(lists.files, listedKeep, definitions, false)] : [];
+        requestSummary = inertSummary([...offer.dialogue, ...inertLedger, ...keptResults, ...offer.thoughts], carried);
+    }
     const projection = preview(offer.summary, boundary);
     assertNativeToolRounds(projection);
-    const after = measure(projection);
+    const after = requestSummary === undefined ? measure(projection) : input.inertGuidance!(projection, requestSummary);
     if (after + reserveTokens >= model.contextWindow || after >= before)
         return { unavailable: "pi-tuck's draft does not reduce context within the request budget", capacityRejected: after + reserveTokens >= model.contextWindow, floorMessages: floorProjection };
     const mode: DraftMode = compiled.step === "whole" ? "dialogue" : "shrunk";
-    return { compaction: { summary: offer.summary, firstKeptEntryId: entries[boundary]?.id ?? "", tokensBefore: input.tokensBefore,
+    return { requestSummary, compaction: { summary: offer.summary, firstKeptEntryId: entries[boundary]?.id ?? "", tokensBefore: input.tokensBefore,
         details: { ...detailsAt(boundary), tokensAfter: after, carriedTarget: target, view: mode === "dialogue" ? "complete-dialogue" : "shrunk-dialogue", mode,
             ...(workingSet.files.length || workingSet.rejected ? { workingSet: { carried: carried.map(file => file.path), offered: workingSet.files.length, rejected: workingSet.rejected } } : {}) } }, after, mode };
 }

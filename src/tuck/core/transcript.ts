@@ -14,7 +14,9 @@ export const smallOriginalArguments = (value: unknown, maxCharacters = MAX_PRODU
   } catch { return false; }
 };
 
+export const inertText = Symbol("inertText");
 interface RecordFields {
+  [inertText]?: string;
   sourceTime?: SourceTime;
   sourceTimes?: ({ sourceIndex: number } & SourceTime)[];
   sourceEntryId?: string;
@@ -64,7 +66,7 @@ export const CLOSING_SEPARATOR = "\n\n---\n\n";
 /** A summary in either format, split by structure: each record is one line, and no record line is empty, so the first blank line after the
  * header starts the closing section. Any closing wording, from this build or an earlier one, is accepted; the records are returned byte
  * for byte, with the format their header names. */
-export const splitSummary = (summary: string): { body: string; closing: string; version: TranscriptVersion } | undefined => {
+export const splitSummary = (summary: string, normalizeClosing = true): { body: string; closing: string; version: TranscriptVersion } | undefined => {
   const header = [TRANSCRIPT_HEADER, TRANSCRIPT_HEADER_V1, LEGACY_TRANSCRIPT_HEADER].find(h => summary.startsWith(h + "\n"));
   if (!header) return undefined;
   const at = summary.indexOf(CLOSING_SEPARATOR, header.length);
@@ -72,7 +74,7 @@ export const splitSummary = (summary: string): { body: string; closing: string; 
   // Migrate tool names in the instructions only. Working files contain literal paths and source text.
   const files = summary.indexOf(WORKING_FILES_HEADER, at);
   const end = files < 0 ? summary.length : files;
-  const closing = summary.slice(at, end).replaceAll("vcc_recall", "tuck_recall").replaceAll("vcc_search", "tuck_recall")
+  const closing = !normalizeClosing ? summary.slice(at) : summary.slice(at, end).replaceAll("vcc_recall", "tuck_recall").replaceAll("vcc_search", "tuck_recall")
     .replaceAll("tuck_search", "tuck_recall").replaceAll("tuck_recall or tuck_recall", "tuck_recall") + summary.slice(end);
   return { body: summary.slice(header.length + 1, at), closing, version: header === TRANSCRIPT_HEADER ? 2 : 1 };
 };

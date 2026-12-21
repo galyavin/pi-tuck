@@ -17,9 +17,9 @@ function omittedSourceIndices(entries: readonly SessionEntry[], branch: readonly
  return new Set([...edits].flatMap(id => indices.has(id) ? [indices.get(id)!] : []));
 }
 /** Preserve surviving record bytes/order, and the summary's format (a v1 summary stays v1). No text matching or inference about meaning. */
-export function filterOmittedSummary(summary: string, omitted: ReadonlySet<number>, sources?: readonly SessionEntry[], rangeOmitted = omitted): string {
+export function filterOmittedSummary(summary: string, omitted: ReadonlySet<number>, sources?: readonly SessionEntry[], rangeOmitted = omitted, normalizeClosing = true): string {
  if (!omitted.size) return summary;
- const split = splitSummary(summary);
+ const split = splitSummary(summary, normalizeClosing);
  if (!split) throw new Error('Cannot apply native source omission to an unsupported compaction summary');
  const { body, closing, version } = split;
  const records = parseRecords(body, version), lines = body ? body.split('\n') : [];
@@ -72,8 +72,8 @@ export function filterOmittedSummary(summary: string, omitted: ReadonlySet<numbe
 }
 
 /** Custom quotes carry native entry identity; no text matching or legacy fallback. */
-function filterCustomQuotes(summary: string, entries: readonly SessionEntry[], branch: readonly SessionEntry[], policy: RecallPolicy = {}): string {
- const split = splitSummary(summary);
+function filterCustomQuotes(summary: string, entries: readonly SessionEntry[], branch: readonly SessionEntry[], policy: RecallPolicy = {}, normalizeClosing = true): string {
+ const split = splitSummary(summary, normalizeClosing);
  if (!split) throw new Error('Cannot resolve custom sources in an unsupported compaction summary');
  const { body, closing, version } = split;
  const records = parseRecords(body, version);
@@ -99,7 +99,7 @@ type ProjectedMessages = ReturnType<ExtensionContext['sessionManager']['buildSes
 /** The saved conversation as this compactor delivers it: native omissions and ineligible custom quotes removed from its own summaries. A
  * summary of another format (Pi's own /compact before pi-tuck was loaded, an empty draft) cannot be filtered and goes out as it is, as
  * native Pi sends it; the next pi-tuck cut replaces it. Failing closed on it left such a session unable to send any prompt (issue #1). */
-export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy?: RecallPolicy): ProjectedMessages {
+export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy?: RecallPolicy, normalizeClosing = true): ProjectedMessages {
  const entries = ctx.sessionManager.getEntries(), branch = ctx.sessionManager.getBranch();
  const omitted = omittedSourceIndices(entries, branch);
  const lastCut = branch.findLastIndex(entry => entry.type === 'compaction');
@@ -119,7 +119,7 @@ export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionCon
   if (header === null) throw new Error('Missing native session header');
   const copied = hasCopiedHistory(header, entries);
   const summary = filterCustomQuotes(filterOmittedSummary(message.summary, omitted, entries,
-      cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set()), entries, branch, policy);
+      cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set(), normalizeClosing), entries, branch, policy, normalizeClosing);
   return { ...message, summary: copied ? forkClosing(summary) : summary };
  });
 }

@@ -283,6 +283,8 @@ export interface CompactionOptions {
 	settings?: SettingsManager;
 	active?: () => boolean;
  recallPolicy?: RecallPolicy;
+ /** Internal standalone entry point: guard stock Pi tool availability at the request boundary. */
+ stockDeclaredTools?: boolean;
 	assertAccess?: () => void;
 	/** Host-owned rejection policy; an irrevocable host veto still requires host recovery. */
 	fail?: (error: unknown) => void;
@@ -663,7 +665,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const isNoWork = (message: string | undefined) => ["Already compacted", "Nothing to compact (session too small)"].includes(message?.replace(/^Compaction failed: /, "") ?? "");
     // A missing model is configuration, not capacity.
     const missingModel = () => new Error("No context model for the request budget");
-    type CutPlan = { compaction: NonNullable<ReturnType<typeof tuckDraft>["compaction"]>; reserve: number; messages: Messages };
+    type CutPlan = { requestSummary?: string; compaction: NonNullable<ReturnType<typeof tuckDraft>["compaction"]>; reserve: number; messages: Messages };
     const receipt = (kind: "refusal" | "above-room" | "native-floor", reason: string, ctx: ExtensionContext, check?: ReturnType<typeof requestClamp>) => {
         let room: number | null = null, hardLine: number | null = null;
         try { ({ room, hardLine } = limits(ctx)); } catch { /* Invalid configuration has no usable capacity. Preserve its original failure. */ }
@@ -876,7 +878,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // may not be on this one.
     pi.on("session_tree", (_event, ctx) => { resetRun(); calibration.reseed(ctx, "tree"); syncHistoryTools(ctx); });
     pi.on("session_compact", (_event, ctx) => { if (run?.phase !== "admitted") syncHistoryTools(ctx); });
-    pi.on("turn_start", (_event, ctx) => syncHistoryTools(ctx));
+    pi.on("turn_start", (_event, ctx) => { if (run) run.inertRequest = undefined; syncHistoryTools(ctx); });
     pi.on("agent_settled", (_event, ctx) => syncHistoryTools(ctx));
     const plannedView = (ctx: ExtensionContext, cut: CutEntry) => {
         const preview = new PendingCut();
@@ -885,7 +887,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     };
     // The shared final planner: preserve the compiler's prompt/protocol floor and spend nothing on optional history. Fresh text results
     // get the smallest existing head/tail + recall-locator representation; their originals remain in the session, as for ordinary clips.
-    const deepestDecision = (ctx: ExtensionContext, newPrompt: boolean, retain: boolean, clipFresh = true): Decision<CutPlan> => {
+    const deepestDecision = (ctx: ExtensionContext, newPrompt: boolean, retain: boolean, clipFresh = true, inertGuidance = false): Decision<CutPlan> => {
         const saved = ctx.sessionManager.buildSessionProjection().messages;
         if (!newPrompt && clipFresh) {
             const at = saved.findLastIndex(message => message.role === "assistant" && !isDiscardedResponse(message));
@@ -906,21 +908,21 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const before = measureFor(ctx)(saved);
         const draft = tuckObservedDraft(tuck, { keepRecentTokens: settingsFor().getCompactionSettings(ctx.model).keepRecentTokens, branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before,
             previousSummary: saved.find(message => message.role === "compactionSummary")?.summary, newPrompt, reRenderSummary: true,
-            protectedPromptEntryId: newPrompt ? undefined : protectedPrompt(ctx), deepest: true }, ctx, 0, plannerMeasureFor(ctx), options.recallPolicy, retain);
+            protectedPromptEntryId: newPrompt ? undefined : protectedPrompt(ctx), deepest: true, inertGuidance: inertGuidance ? (kept, summary) => conversationTokens(requestProjection(kept, ctx, summary)) : undefined }, ctx, 0, plannerMeasureFor(ctx), options.recallPolicy, retain);
         if (!draft.compaction) return { kind: "fault", capacity: Boolean(draft.capacityRejected), message: draft.unavailable };
         const messages = plannedView(ctx, { type: "compaction", ...draft.compaction }).session.buildSessionProjection().messages;
         assertNativeToolRounds(messages);
-        return { kind: "cut", target: "room", plan: { draft: true, after: measureFor(ctx)(messages),
-            compaction: draft.compaction, reserve: 0, messages } };
+        return { kind: "cut", target: "room", plan: { draft: true, after: inertGuidance ? draft.after : measureFor(ctx)(messages),
+            compaction: draft.compaction, requestSummary: draft.requestSummary, reserve: 0, messages } };
     };
     // Refusal path only: the hard line remains the cut target, but the compiler's floor may use Pi's remaining reply cap.
     // Read both the estimate and saturated clamp from the running Pi: a positive (minimum) cap alone does not prove window fit.
     // This does not relax thinking-only length recovery: retryLength still requires the observed reply floor before continuing,
     // and its pending retry cannot use this escape. No fresh content is clipped or edited by this admission attempt.
     const nativeFloorDecision = (ctx: ExtensionContext, newPrompt: boolean, retain: boolean,
-        project: (candidate: Decision<CutPlan>) => Messages): Extract<Decision<CutPlan>, { kind: "cut" }> | undefined => {
+        project: (candidate: Decision<CutPlan>) => Messages, inertGuidance = false): Extract<Decision<CutPlan>, { kind: "cut" }> | undefined => {
         if (options.requestReserve || options.activeInputTokens !== undefined || !piMath || run?.lengthRetryPending) return;
-        const candidate = deepestDecision(ctx, newPrompt, retain, false);
+        const candidate = deepestDecision(ctx, newPrompt, retain, false, inertGuidance);
         if (candidate.kind !== "cut") return;
         const messages = project(candidate);
         if (run?.prompt && !carriesPrompt(messages, run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) return;
@@ -1378,7 +1380,14 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // atBoundary, just like a prompt cut; the existing final checks still decide admission on the rebuilt request.
     // The request guard's planner, shared by the late cut (guardCut) and the cold-cache cut (coldCut): both price everything outside the
     // saved conversation from the request itself.
-    const guardPlanner = (messages: Messages, tokens: number, ctx: ExtensionContext) => {
+    const requestProjection = (kept: Messages, ctx: ExtensionContext, requestSummary?: string) => {
+        if (requestSummary === undefined) return projectContext(kept, ctx, true);
+        const projected = kept.map(message => message.role === "compactionSummary" ? { ...message, summary: requestSummary } : message);
+        // A fresh result has no callable recovery on this request. Price and send it whole.
+        return recoveryHistory(asSent(projectedMessages(projected, ctx, options.recallPolicy, false), new Map()));
+    };
+    const guardPlanner = (messages: Messages, tokens: number, ctx: ExtensionContext, stockLate = false) => {
+        const inertGuidance = Boolean(stockLate && options.stockDeclaredTools && !view(ctx).hasTuckCut);
         const saved = ctx.sessionManager.buildSessionProjection().messages, source = projectContext(saved, ctx);
         const before = conversationTokens(source), mandatory = tokens - before;
         const { response, room, hardLine } = limits(ctx), band = decisionBand(ctx, room);
@@ -1392,16 +1401,23 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             plan: (target): Plan<CutPlan> => {
                 const reserve = planReserve(target, targetRoom, targetBand, mandatory, ctx);
                 const draft = tuckObservedDraft(tuck, { keepRecentTokens: settingsFor().getCompactionSettings(ctx.model).keepRecentTokens, branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before, previousSummary,
-                    protectedPromptEntryId: protectedPrompt(ctx) }, ctx, reserve, plannerMeasureFor(ctx), options.recallPolicy, true);
+                    protectedPromptEntryId: protectedPrompt(ctx), inertGuidance: inertGuidance ? (kept, summary) => conversationTokens(requestProjection(kept, ctx, summary)) : undefined }, ctx, reserve, plannerMeasureFor(ctx), options.recallPolicy, true);
                 if (!draft.compaction) return { draft: false, capacityRejected: Boolean(draft.capacityRejected), reason: draft.unavailable };
                 const kept = plannedView(ctx, { type: "compaction", ...draft.compaction, tokensBefore: before }).session.buildSessionProjection().messages;
                 assertNativeToolRounds(kept);
-                return { draft: true, after: measure(kept), compaction: draft.compaction, reserve, messages: kept };
+                return { draft: true, after: inertGuidance ? draft.after : measure(kept), compaction: draft.compaction, requestSummary: draft.requestSummary, reserve, messages: kept };
             },
         });
-        const project = (candidate: Decision<CutPlan>) => candidate.kind === "cut"
-            ? historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(candidate.plan.messages, ctx, true)),
-                toolShapes(historyToolNames(pi, pi.getActiveTools(), true)), true) : messages;
+        const render = (kept: Messages, plan: CutPlan) => {
+            if (inertGuidance && plan.requestSummary === undefined) throw new Error("Missing first-cut request rendering");
+            const projected = requestProjection(kept, ctx, plan.requestSummary);
+            return historyToolDeclarations(cutRequest(messages, ctx, source, projected),
+                toolShapes(historyToolNames(pi, pi.getActiveTools(), !inertGuidance)), !inertGuidance);
+        };
+        const project = (candidate: Decision<CutPlan>) => candidate.kind !== "cut" ? messages : inertGuidance
+            ? render(candidate.plan.messages, candidate.plan)
+            : historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(candidate.plan.messages, ctx, true)),
+                toolShapes(historyToolNames(pi, pi.getActiveTools(), true)), true);
         const total = (candidate: Decision<CutPlan>) => (candidate.kind === "cut" ? candidate.plan.after : before) + mandatory;
         const reducedTokens = (request: Messages) => requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), request, ctx.getSystemPrompt()) + conversationTokens(request);
         const accepts = (candidate: Decision<CutPlan>) => {
@@ -1415,6 +1431,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
                 { response, host: conversationTokens(hostMessages(ctx)), mandatory, target: decision.target, margin: room - band });
             run!.cut.plan({ type: "compaction", ...compaction, tokensBefore: before }, ctx);
             run!.nativeFloorPending = native;
+            if (inertGuidance) {
+                run!.inertRequest = decision.plan.requestSummary;
+                return render(view(ctx).session.buildSessionProjection().messages, decision.plan);
+            }
             syncHistoryTools(ctx);
             return historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(view(ctx).session.buildSessionProjection().messages, ctx)),
                 toolShapes(pi.getActiveTools()), true);
@@ -1424,17 +1444,17 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // A late cut prices everything outside the saved conversation from this request itself. Its pending view is carried now and saved by
     // atBoundary, just like a prompt cut; the existing final checks still decide admission on the rebuilt request.
     const guardCut = (messages: Messages, tokens: number, ctx: ExtensionContext): { messages: Messages; native?: boolean } => {
-        const { room, hardLine, band, previousClips, decide, project, total, accepts, commit } = guardPlanner(messages, tokens, ctx);
+        const { room, hardLine, band, previousClips, decide, project, total, accepts, commit } = guardPlanner(messages, tokens, ctx, true);
         let decision = decide(room, band);
         if (hardLine > room && (decision.kind === "defer" || decision.kind === "fault")) {
             decision = planAboveRoom(hardLine => clampAboveRoom(decide(hardLine, hardLine), ctx, room, hardLine, total, project,
-                target => decide(target, target <= room ? band : target), () => deepestDecision(ctx, false, true)), ctx);
+                target => decide(target, target <= room ? band : target), () => deepestDecision(ctx, false, true, true, Boolean(options.stockDeclaredTools && !view(ctx).hasTuckCut))), ctx);
         }
-        if (!accepts(decision)) decision = deepestDecision(ctx, false, true);
+        if (!accepts(decision)) decision = deepestDecision(ctx, false, true, true, Boolean(options.stockDeclaredTools && !view(ctx).hasTuckCut));
         let native = false;
         if (decision.kind !== "cut" || !accepts(decision)) {
             restoreClips(previousClips);
-            const floor = nativeFloorDecision(ctx, false, true, project);
+            const floor = nativeFloorDecision(ctx, false, true, project, Boolean(options.stockDeclaredTools && !view(ctx).hasTuckCut));
             if (!floor) return { messages };
             decision = floor;
             native = true;
@@ -1497,7 +1517,13 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             // Before a cut, Pi owns the whole request, including its object identities and system-message serialization.
             if (!historyToolsEnabled(ctx)) { const sent = recoveryHistory(asSent(event.messages, clips())); return sent === event.messages ? undefined : { messages: sent }; }
             access();
-            return { messages: projectContext(view(ctx).pending ? cutRequest(event.messages, ctx) : event.messages, ctx) };
+            const current = view(ctx);
+            if (current.pending && run?.inertRequest !== undefined) {
+                const pending = requestProjection(current.session.buildSessionProjection().messages, ctx, run.inertRequest);
+                return { messages: cutRequest(event.messages, ctx, ctx.sessionManager.buildSessionProjection().messages, pending) };
+            }
+            const kept = current.pending ? cutRequest(event.messages, ctx) : event.messages;
+            return { messages: projectContext(kept, ctx) };
         } catch (error) { try { fail(error, ctx); } finally { return historyToolsEnabled(ctx) ? { messages: [] } : undefined; } }
     });
 	pi.on("session_compact_failed", (event, ctx) => {
@@ -1549,8 +1575,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
 			if (!ctx.model) throw missingModel();
 			// The complete request, counted after Pi's conversion (summary/custom/bash envelopes), with the effective system once.
 			// Pi applies a forced prompt after this hook; the public prompt already observes it.
-            syncHistoryTools(ctx);
-            let messages = historyToolsEnabled(ctx) ? historyToolDeclarations(event.messages, toolShapes(pi.getActiveTools()), true) : event.messages;
+            if (run?.inertRequest === undefined) syncHistoryTools(ctx);
+            let messages = run?.inertRequest !== undefined ? historyToolDeclarations(event.messages, [], false) : historyToolsEnabled(ctx) ? historyToolDeclarations(event.messages, toolShapes(pi.getActiveTools()), true) : event.messages;
             let system = requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), messages, ctx.getSystemPrompt());
             let tokens = system + conversationTokens(messages);
             const { room, hardLine } = limits(ctx);

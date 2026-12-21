@@ -5,6 +5,12 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.11]
+
+### Fixed
+
+- When stock Pi first trims history after choosing tools for a turn, pi-tuck now withholds lookup instructions until Pi can run the tool. Details omitted by that trim may remain unavailable until a later turn with lookup enabled.
+
 ## [1.19.10]
 
 ### Fixed

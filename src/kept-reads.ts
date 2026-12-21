@@ -1,3 +1,4 @@
+import { inertText } from "./tuck/core/transcript";
 import type { SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { classifyBash } from "./bash-command";
@@ -145,7 +146,7 @@ function openDeliveries(history: readonly (SessionEntry | SessionHeader)[], wait
  * output that fits rides whole; the newest is never left out, and one that does not fit keeps the head and tail that do, with a recall
  * locator (clip.ts); once nothing is left, older ones are listed by recall index. */
 export function promptOutputCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
-	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string; history?: readonly SessionEntry[] }, copied = false): TranscriptRecord[] {
+	resolvable: (entry: SessionEntry) => boolean, orders?: { channels: readonly string[]; budget: number; firstUserId?: string; history?: readonly SessionEntry[] }, copied = false, inert = false): TranscriptRecord[] {
 	const results = new Map<string, SessionEntry>(), named = new Map<string, string>();
 	const waits = new Map<string, string>(), failures = new Set<string>();
 	let prompt: string | undefined;
@@ -186,13 +187,17 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 			const found = output(results.get(id));
 			if (!found) continue;
 			const { sourceIndex, text } = found;
-			records.push(record(command, sourceIndex, text.length <= room ? text : `${text.slice(0, room)}\n… (truncated; whole output: tuck_recall ${JSON.stringify(copied ? { entryId: results.get(id)!.id } : { index: sourceIndex })})`));
+			const locator = JSON.stringify(copied ? { entryId: results.get(id)!.id } : { index: sourceIndex });
+            const display = (label: string) => record(command, sourceIndex, text.length <= room ? text : `${text.slice(0, room)}\n… (truncated; whole output: ${label} ${locator})`);
+            const row = display("tuck_recall");
+            if (inert && text.length > room) row[inertText] = display("source").text;
+            records.push(row);
 			room -= Math.min(room, text.length);
 			if (!room || records.length === MAX_PROMPT_OUTPUTS) break;
 		}
 		return records;
 	}
-	const payloads = new Map<string, { command: string; sourceIndex: number; text: string; failed?: boolean; limit?: number }>(), seen = new Set<string>();
+	const payloads = new Map<string, { command: string; sourceIndex: number; text: string; failed?: boolean; limit?: number; firstClip?: { original: string; keep: number } }>(), seen = new Set<string>();
 	for (const [id, command] of named) {
 		const entry = results.get(id), found = output(entry);
 		if (!found || seen.has(found.text)) continue;
@@ -237,7 +242,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 			seen.add(found.text);
 			// Include escaping, attribution and the exact gap locator in the charge.
 			const cost = (text: string) => serializeRecord(record(command, found.sourceIndex, text, failed)).length + 1;
-			let kept = found.text;
+			let kept = found.text, firstClip: { original: string; keep: number } | undefined;
 			if (kept.length > available || cost(kept) > available) {
 				const clip = (n: number) => clipText(found.text, n, { index: found.sourceIndex });
 				let low = 0, high = failed ? Math.min(found.text.length - 1, available, MAX_PROMPT_OUTPUT_CHARACTERS / MAX_PROMPT_OUTPUTS) : 0;
@@ -247,6 +252,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 					else high = mid - 1;
 				}
 				kept = clip(low);
+                if (inert) firstClip = { original: found.text, keep: low };
 			}
 			const charge = cost(kept);
 			if (charge > available) {
@@ -254,7 +260,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 				if (failed) missing = true;
 				continue;
 			}
-			payloads.set(result.id, { command, failed, sourceIndex: found.sourceIndex, text: kept });
+			payloads.set(result.id, { command, failed, sourceIndex: found.sourceIndex, text: kept, firstClip });
 			remaining -= charge;
 			room -= charge - kept.length;
 			if (kept !== found.text) blocked = true;
@@ -272,14 +278,23 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
 		const allowance = Math.min(room, payload.limit ?? room);
 		const spare = allowance - clipText(text, 0, locator, 0, copied).length;
 		if (payload.limit === 0 || text.length > allowance && records.length && spare <= 0) { older.push({ sourceIndex, id: entry.id }); continue; }
-		let kept = text.length <= allowance ? text : clipText(text, Math.max(0, spare), locator, 0, copied);
+		let take = Math.max(0, spare);
+        let kept = text.length <= allowance ? text : clipText(text, take, locator, 0, copied);
 		// Offset digits can grow after the first estimate.
 		if (payload.limit !== undefined && kept.length > allowance)
-			kept = clipText(text, Math.max(0, spare - (kept.length - allowance)), locator, 0, copied);
-		records.push(record(command, sourceIndex, kept, payload.failed));
+			{ take = Math.max(0, spare - (kept.length - allowance)); kept = clipText(text, take, locator, 0, copied); }
+		const row = record(command, sourceIndex, kept, payload.failed);
+        if (inert && (kept !== text || payload.firstClip !== undefined)) {
+            // Successive head/tail clips retain the smaller pair of raw source spans.
+            const first = payload.firstClip;
+            const sourceTake = first ? Math.min(first.keep, kept === text ? first.keep : take) : take;
+            row[inertText] = record(command, sourceIndex, clipText(first?.original ?? text, sourceTake, locator, 0, copied, false), payload.failed).text;
+        }
+        records.push(row);
 		room -= Math.min(room, kept.length);
 	}
-	if (older.length) records.push({ kind: "section", title: "Kept-prompt-output", sourceIndex: older[0]!.sourceIndex,
+	if (older.length) records.push({
+        ...(inert ? { [inertText]: `${older.length} older outputs omitted; source ${copied ? "entries" : "indices"}, newest first: ${older.slice(0, MAX_ORDER_LOCATORS).map(item => copied ? JSON.stringify(item.id) : item.sourceIndex).join(", ")}${older.length > MAX_ORDER_LOCATORS ? ", …" : ""}` } : {}), kind: "section", title: "Kept-prompt-output", sourceIndex: older[0]!.sourceIndex,
 		text: `${older.length} older output${older.length === 1 ? "" : "s"} of these commands not shown; ${copied ? "tuck_recall entryId" : 'read one with tuck_recall {"index":N}'}, newest first: ${older.slice(0, MAX_ORDER_LOCATORS).map(item => copied ? JSON.stringify(item.id) : item.sourceIndex).join(", ")}${older.length > MAX_ORDER_LOCATORS ? ", …" : ""}` });
 	return records;
 }
@@ -289,7 +304,7 @@ export function promptOutputCandidates(entries: readonly (SessionEntry | Session
  * tuck_recall reads the rest from the untouched entries by their summary index (the arguments of a call at their place in the assistant entry's readable text).
  * Nothing when no round ends at the boundary, a result is not text, a result cannot be recalled, or the budget cannot hold even the locators. */
 export function crossingRoundRecord(entries: readonly SessionEntry[], boundary: number, indices: ReadonlyMap<string, number>,
-	resolvable: (entry: SessionEntry) => boolean, budget: number, copied = false): TranscriptRecord | undefined {
+	resolvable: (entry: SessionEntry) => boolean, budget: number, copied = false, inert = false): TranscriptRecord | undefined {
 	const results: { entry: SessionEntry; message: ToolResultMessage }[] = [];
 	let at = boundary - 1;
 	for (; at >= 0; at--) {
@@ -318,7 +333,7 @@ export function crossingRoundRecord(entries: readonly SessionEntry[], boundary: 
 			: { text: part.args.length > 400 ? `${part.args.slice(0, 400)}…` : part.args, locator: undefined, base: 0 };
 		return [args, { text: textOf(message.content), locator: copied ? { entryId: entry.id } : { index: indices.get(entry.id)! }, base: 0 }];
 	}).map((item, index) => ({ ...item, index, size: size(item.text) }));
-	const shown: string[] = [];
+	const shown: string[] = [], inertShown: string[] = [];
 	let left = budget - Math.ceil(results.reduce((n, { message }) => n + parts.get(message.toolCallId)!.name.length + 4, 0) / 4);
 	const order = [...items].sort((a, b) => a.size - b.size);
 	for (const [rank, item] of order.entries()) {
@@ -328,10 +343,12 @@ export function crossingRoundRecord(entries: readonly SessionEntry[], boundary: 
 		if (size(clip(0)) > share) return undefined;
 		let low = 0, high = item.text.length;
 		while (low < high) { const mid = Math.ceil((low + high) / 2); if (size(clip(mid)) <= share) low = mid; else high = mid - 1; }
-		shown[item.index] = clip(low); left -= size(shown[item.index]!);
+		if (inert) inertShown[item.index] = clipText(item.text, low, locator, item.base, copied, false);
+        shown[item.index] = clip(low); left -= size(shown[item.index]!);
 	}
 	if (left < 0) return undefined;
-	const body = results.map(({ message }, i) => `${parts.get(message.toolCallId)!.name} ${shown[2 * i]}:\n${shown[2 * i + 1]}`).join("\n\n");
+	const body = (shown: string[]) => results.map(({ message }, i) => `${parts.get(message.toolCallId)!.name} ${shown[2 * i]}:\n${shown[2 * i + 1]}`).join("\n\n");
 	return { kind: "section", title: "Kept-round", sourceIndex,
-		text: `the tool round just before the kept tail (as recorded at #${sourceIndex}; clipped where a recall locator says so):\n${body}` };
+        ...(inert ? { [inertText]: `the tool round just before the kept tail (as recorded at #${sourceIndex}):\n${body(shown.map((text, i) => inertShown[i] ?? text))}` } : {}),
+		text: `the tool round just before the kept tail (as recorded at #${sourceIndex}; clipped where a recall locator says so):\n${body(shown)}` };
 }

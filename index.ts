@@ -44,7 +44,7 @@ export default async function (pi: ExtensionAPI) {
 	}
 	// The server's verified window: planning, the footer, /tuck and every stream (Pi's reply clamp, the continuation) read the model through it.
 	const capacity = new ServerCapacity({ agentDir: getAgentDir(), appendEntry: (type, data) => pi.appendEntry(type, data) });
-	const handle = await installCompaction(pi, { cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model, capacity });
+	const handle = await installCompaction(pi, { stockDeclaredTools: true, cutAt: settings.cutAt, cacheSensitiveModels: settings.cacheSensitiveModels, continuationModel: settings.llamaContinuation?.model, capacity });
 	if (settings.footer !== false) installFooter(capacity.api(pi), ctx => handle.cutPoint(ctx), settings.showCost === true);
 	installConfigCheck(pi, { agentDir: getAgentDir(), ask: settings.modelCheck !== false });
 	// Cold-cache cut: Chat Completions providers without a built-in base (models.json servers) stream through this wrapper. It changes a

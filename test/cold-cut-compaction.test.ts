@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { readFileSync } from 'node:fs';
-import type { Api, Model, TranscriptContext } from '@earendil-works/pi-ai';
+import { getCurrentTools, type Api, type Model, type TranscriptContext } from '@earendil-works/pi-ai';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { COLD_CUT_REASON } from '../src/cold-cut';
 import { COLD_SERVER_ENTRY } from '../src/compaction';
@@ -28,20 +28,21 @@ async function cold(options: Options, progress: (measured: number) => { total: n
 	try {
 		const scripted = h.session.agent.streamFunction;
 		let request = 0, ctx: Parameters<ReturnType<typeof h.compactionHandle>['inspectState']>[0] | undefined;
-		const armed: boolean[] = [], sent: number[] = [];
+		const armed: boolean[] = [], sent: number[] = [], replacements: TranscriptContext[] = [];
 		h.observeExtension(pi => pi.on('context_with_system', (_event, c) => { ctx = c; }));
 		h.session.agent.streamFunction = (m, c, o) => {
 			request++;
 			const arm = h.compactionHandle().coldArm(m as Model<Api>, c);
 			armed.push(Boolean(arm));
 			const cut = arm && request === at ? arm.decide(progress(tokens(c))) : undefined;
+			if (cut) replacements.push(cut);
 			sent.push(tokens(cut ?? c));
 			return scripted(m, cut ?? c, o);
 		};
 		const r = await h.run();
 		const file = h.manager.getSessionFile();
 		const persisted = file ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) as { id?: string; details?: unknown }[] : [];
-		return { r, armed, sent, state: h.compactionHandle().inspectState(ctx!), persisted };
+		return { r, armed, sent, replacements, state: h.compactionHandle().inspectState(ctx!), persisted };
 	} finally { await h.cleanup(); }
 }
 
@@ -170,4 +171,12 @@ test('the mark alone (timings seen, no progress report) saves the server once at
 	};
 	expect(await run(false)).toEqual([server]);
 	expect(await run(true)).toEqual([server]); // already saved: not written again
+});
+
+test.each([true, false])("cold replacement preserves lookup availability when firstCut=%s", async firstCut => {
+    const result = await cold({ ...big, liveTools: true, lean: { ...big.lean!, firstCut } }, total => ({ total, cache: 0 }));
+    expect(result.r.faults).toEqual([]);
+    expect(result.replacements).toHaveLength(1);
+    const context = result.replacements[0]!;
+    expect(getCurrentTools(context.messages).some(tool => tool.name === "tuck_recall")).toBe(true);
 });

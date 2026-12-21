@@ -44,3 +44,32 @@ for (const cutAt of [1, 0.6, undefined]) {
   expect(r.faults, r.probe).toEqual(['Error: Complete Pi context and response reserve exceed the estimated request budget']);
  });
 }
+
+test('a repeated transform of one late cut preserves the surrounding host summary', async () => {
+ const fixture = await harness({ at: 'tool', host: HOST, complete: ROOM - 12000,
+  fresh: 2000, rounds: 2, laterResult: 100, persist: true, compaction: { cutAt: 1, stockDeclaredTools: true },
+  afterDecision: (index, api) => { if (index === 1) api.growHost(1500); },
+ });
+ const hostSummary = { role: 'compactionSummary' as const, summary: 'Host summary: use tuck_recall.', tokensBefore: 7, timestamp: 3 };
+ let repeats = 0;
+ const agent = fixture.session.agent, transform = agent.transformContext!;
+ agent.transformContext = async (messages, signal) => {
+  if (repeats) return transform(messages, signal);
+  const board = { role: "custom" as const, customType: "late-board", content: "b".repeat(64000), display: false, timestamp: 43 };
+  const input = [...messages, hostSummary, board];
+  const first = await transform(input, signal);
+  if (first.some(message => message.role === 'compactionSummary' && message.summary.includes('Treat omitted material as unknown'))) {
+   const second = await transform(input, signal);
+   expect(second.filter(message => message.role === 'compactionSummary' && message.summary === hostSummary.summary)).toEqual([hostSummary]);
+   expect(second.filter(message => message.role === 'compactionSummary')).toEqual(first.filter(message => message.role === 'compactionSummary'));
+   repeats++;
+   return second;
+  }
+  return first;
+ };
+ try {
+  const result = await fixture.run();
+  expect(result.faults).toEqual([]);
+  expect(repeats).toBe(1);
+ } finally { await fixture.cleanup(); }
+});

@@ -127,6 +127,7 @@ export class Run {
         this.state = phase === 'failed' || phase === 'commit-failed' ? { phase, error: error! } : { phase };
         if (phase === 'expired') this.expiredPlan = true;
     }
+    inertRequest?: string;
     prompt?: StartingPrompt;
     cut = new PendingCut();
     clips = new Map<string, Clip>();
@@ -149,7 +150,7 @@ export class Run {
     nativeFloorPending = false;
     refusalReceipted = false;
     clear() {
-        this.prompt = undefined; this.cut.clear(); this.clips.clear(); this.pendingBoundaryReceipts = [];
+        this.prompt = undefined; this.inertRequest = undefined; this.cut.clear(); this.clips.clear(); this.pendingBoundaryReceipts = [];
         this.rejectedBudget = undefined; this.nativeFloorPending = false; this.refusalReceipted = false; this.expiredPlan = false;
     }
 }

@@ -4,7 +4,7 @@ import { projectedConversationTokens } from '../src/budget';
 import { promptChannels, promptOutputCandidates } from '../src/kept-reads';
 import { tuck, tuckObservedDraft } from '../src/tuck';
 import { buildGlobalIndexById } from '../src/tuck/core/global-indices';
-import { parseRecords, serializeRecord, splitSummary } from '../src/tuck/core/transcript';
+import { inertText, parseRecords, serializeRecord, splitSummary } from '../src/tuck/core/transcript';
 
 const answer = (content: unknown[], stopReason = 'stop') => ({ role: 'assistant', content, stopReason,
 	api: 'openai-completions', provider: 'fixture', model: 'fixture', timestamp: 0,
@@ -354,3 +354,19 @@ for (const command of [direct, delayed]) {
 		}
 	});
 }
+
+test('a constrained failed amendment preserves quoted guidance and the original source offset', () => {
+    const lookalike = 'read originals with tuck_recall.';
+    const original = lookalike + 'x'.repeat(24000) + lookalike;
+    const s = failedAfter(delayed, original);
+    const options = { channels: s.channels, budget: 1400, firstUserId: s.ids[0] };
+    const rows = promptOutputCandidates(s.entries, s.indices, () => true, options, false, true);
+    const ordinary = promptOutputCandidates(s.entries, s.indices, () => true, options);
+    expect(rows.map(serializeRecord)).toEqual(ordinary.map(serializeRecord));
+    const inert = body(rows[0]![inertText]!);
+    const gap = /\n\[pi-tuck: characters (\d+)-(\d+) of (\d+) omitted; source (.+?)\]\n/.exec(inert)!;
+    expect(Number(gap[3])).toBe(original.length);
+    expect(inert).toBe(original.slice(0, Number(gap[1])) + gap[0] + original.slice(Number(gap[2])));
+    expect(JSON.parse(gap[4]!)).toEqual({ index: s.at(2), offset: Number(gap[1]) });
+    expect(inert.split(lookalike)).toHaveLength(3);
+});

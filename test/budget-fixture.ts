@@ -61,7 +61,7 @@ export interface Options {
   * many output tokens then stops at its length limit. */
  thrash?: { lengthStopOutput?: number };
  /** Open with a cut, then `replies` replies whose recorded prompts start at `kept` tokens and grow by `growth` each: the lean line's inputs. */
- lean?: { kept: number; growth: number; replies: number; cached?: boolean; output?: number };
+ lean?: { firstCut?: boolean; kept: number; growth: number; replies: number; cached?: boolean; output?: number };
  /** Start a fresh AgentSession from a saved branch, including learned-budget receipts. */
  branch?: SessionEntry[];
  /** Capture normalized request hashes only for comparisons that need them. */
@@ -455,7 +455,7 @@ export async function harness(options: Options) {
    manager.appendMessage(reply);
   }
   if (options.lean) {
-   manager.appendCompaction(serializeTranscript([{ kind: 'omission', reason: 'Earlier work, summarized.' }]) + DIALOGUE_SUFFIX, '', 1000, { compactor: 'pi-tuck', version: 2, adapter: 'standalone', keptUserTurns: 0 }, true);
+   if (!options.lean.firstCut) manager.appendCompaction(serializeTranscript([{ kind: 'omission', reason: 'Earlier work, summarized.' }]) + DIALOGUE_SUFFIX, '', 1000, { compactor: 'pi-tuck', version: 2, adapter: 'standalone', keptUserTurns: 0 }, true);
    for (let i = 0; i < options.lean.replies; i++) {
     const reply = replyOf([{ type: 'text', text: `Step ${i}.` }]);
     reply.usage.input = reply.usage.totalTokens = options.lean.kept + i * options.lean.growth;
