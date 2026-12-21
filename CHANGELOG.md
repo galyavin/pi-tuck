@@ -5,6 +5,12 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.12]
+
+### Fixed
+
+- Keyword lookup spends less time ranking large histories, reducing the chance of hitting the three-second search limit.
+
 ## [1.19.11]
 
 ### Fixed

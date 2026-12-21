@@ -24,85 +24,83 @@ const startBudget = (): (() => void) => {
   };
 };
 
-/** Count matching terms. Query sequence and duplicates intentionally contribute. */
-const countMatches = (hay: string, terms: readonly KeywordMatcher[]): number =>
-  terms.reduce((count, term) => count + Number(term.test(hay)), 0);
-
-// ── BM25-lite scoring ──
 const BM25_K = 1.2;
 const BM25_B = 0.75;
+// Keep at most 4 MiB of document/term frequencies per call.
+const MAX_FREQUENCIES = 1024 * 1024;
 
-/** Count non-overlapping literal occurrences with the prepared matcher's rules. */
-const termFreq = (text: string, matcher: KeywordMatcher): number => {
-  let count = 0, offset = 0;
-  for (;;) {
-    const found = matcher.find(text, offset);
-    if (!found) return count;
-    count++;
-    offset = found.index + Math.max(found.text.length, 1);
+// split(/\s+/).length is one plus the number of whitespace runs, including at the edges.
+const documentLength = (text: string): number => {
+  let length = 1, inSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    const space = code === 32 || (code >= 9 && code <= 13) || (code >= 160 && /\s/.test(text[i]));
+    if (space && !inSpace) length++;
+    inSpace = space;
   }
-};
-
-interface BM25Context {
-  n: number;         // total docs
-  avgDl: number;     // average doc length (words)
-  df: Map<string, number>; // original term -> docs containing it
-}
-
-/** Precompute IDF and avgDl across all docs. */
-const buildBM25Context = (docs: string[], terms: readonly KeywordMatcher[], checkBudget: () => void): BM25Context => {
-  const n = docs.length;
-  const df = new Map<string, number>();
-  let totalLen = 0;
-
-  for (const doc of docs) {
-    checkBudget();
-    totalLen += doc.split(/\s+/).length;
-    for (const term of terms) {
-      if (term.test(doc)) {
-        df.set(term.term, (df.get(term.term) ?? 0) + 1);
-      }
-    }
-  }
-
-  return { n, avgDl: totalLen / Math.max(n, 1), df };
-};
-
-/** BM25 score for a single doc against query terms. */
-const bm25Score = (doc: string, terms: readonly KeywordMatcher[], ctx: BM25Context): number => {
-  const dl = doc.split(/\s+/).length;
-  let score = 0;
-
-  for (const term of terms) {
-    const tf = termFreq(doc, term);
-    if (tf === 0) continue;
-
-    const docFreq = ctx.df.get(term.term) ?? 0;
-    // IDF: log((N - df + 0.5) / (df + 0.5) + 1)
-    const idf = Math.log((ctx.n - docFreq + 0.5) / (docFreq + 0.5) + 1);
-    // TF saturation with length normalization
-    const tfNorm = (tf * (BM25_K + 1)) / (tf + BM25_K * (1 - BM25_B + BM25_B * dl / ctx.avgDl));
-    score += idf * tfNorm;
-  }
-
-  return score;
+  return length;
 };
 
 /** Rank already-eligible recall rows; filtering and paging belong to the caller. */
 export const rankRecallRows = (rows: readonly { role: string; text: string }[], query: string): number[] => {
   const checkBudget = startBudget();
   const prepared = prepareKeywordQuery(query);
-  const terms = prepared.terms;
-  // Preserve the role prefix and trailing space of the original BM25 documents.
-  const docs = rows.map((row) => `${row.role} ${row.text} `);
-  const ctx = buildBM25Context(docs, terms, checkBudget);
-
-  const scored: Array<{ index: number; score: number }> = [];
-  for (let i = 0; i < rows.length; i++) {
+  // DF keys use the original spelling. Exact duplicates share an observation but
+  // increment DF and contribute to the score once per position in the query.
+  const keys = new Map<string, number>();
+  const matchers: KeywordMatcher[] = [], multiplicities: number[] = [];
+  const sequence = prepared.terms.map(term => {
+    let key = keys.get(term.term);
+    if (key === undefined) {
+      key = matchers.length;
+      keys.set(term.term, key);
+      matchers.push(term);
+      multiplicities.push(0);
+    }
+    multiplicities[key]++;
+    return key;
+  });
+  const width = matchers.length, n = rows.length;
+  const cachedRows = width ? Math.min(n, Math.floor(MAX_FREQUENCIES / width)) : 0;
+  const frequencies = new Uint32Array(cachedRows * width);
+  const lengths = new Uint32Array(n), df = new Float64Array(width);
+  let totalLength = 0;
+  for (let i = 0; i < n; i++) {
     checkBudget();
-    const hay = docs[i];
-    if (countMatches(hay, terms) === 0) continue;
-    scored.push({ index: i, score: bm25Score(hay, terms, ctx) });
+    const doc = `${rows[i].role} ${rows[i].text} `;
+    lengths[i] = documentLength(doc);
+    totalLength += lengths[i];
+    for (let k = 0; k < width; k++) {
+      if (i < cachedRows) {
+        const count = matchers[k].count(doc);
+        frequencies[i * width + k] = count;
+        if (count) df[k] += multiplicities[k];
+      } else if (matchers[k].test(doc)) df[k] += multiplicities[k];
+    }
+  }
+
+  const avgDl = totalLength / Math.max(n, 1);
+  const idf = df.map(freq => Math.log((n - freq + 0.5) / (freq + 0.5) + 1));
+  const scratch = new Uint32Array(cachedRows < n ? width : 0);
+  const scored: Array<{ index: number; score: number }> = [];
+  for (let i = 0; i < n; i++) {
+    checkBudget();
+    const cached = i < cachedRows;
+    const counts = cached ? frequencies : scratch;
+    const offset = cached ? i * width : 0;
+    if (!cached && width) {
+      const doc = `${rows[i].role} ${rows[i].text} `;
+      for (let k = 0; k < width; k++) counts[k] = matchers[k].count(doc);
+    }
+    let matched = false, score = 0;
+    for (const k of sequence) {
+      const tf = counts[offset + k];
+      if (!tf) continue;
+      matched = true;
+      const tfNorm = (tf * (BM25_K + 1)) / (tf + BM25_K * (1 - BM25_B + BM25_B * lengths[i] / avgDl));
+      score += idf[k] * tfNorm;
+    }
+    if (matched) scored.push({ index: i, score });
   }
 
   // Stable sort keeps source order for tied scores, including duplicate terms.

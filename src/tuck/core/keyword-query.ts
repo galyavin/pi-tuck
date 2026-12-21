@@ -3,6 +3,8 @@ export interface KeywordMatcher {
   readonly term: string;
   /** Stateless containment test. */
   test(text: string): boolean;
+  /** Number of non-overlapping matches of this nonempty literal. */
+  count(text: string): number;
   /** Stateless first match at or after fromIndex, in UTF-16 source coordinates. */
   find(text: string, fromIndex?: number): { index: number; text: string } | undefined;
   /** Equality under the exact matcher rules, rather than case folding. */
@@ -40,6 +42,12 @@ const matcher = (term: string): KeywordMatcher => {
   return {
     term,
     test: (text) => testRegex.test(text),
+    count: (text) => {
+      let count = 0;
+      findRegex.lastIndex = 0;
+      while (findRegex.test(text)) count++;
+      return count;
+    },
     find: (text, fromIndex = 0) => {
       findRegex.lastIndex = Math.max(0, fromIndex);
       const match = findRegex.exec(text);
