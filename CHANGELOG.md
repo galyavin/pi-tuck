@@ -5,6 +5,12 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.10]
+
+### Fixed
+
+- Reopening a summary now preserves working file paths and contents that contain old tool names. Previously, updating the lookup instructions could also change the file copy shown to the agent.
+
 ## [1.19.9]
 
 ### Fixed
