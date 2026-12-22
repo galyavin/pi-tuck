@@ -449,7 +449,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     let { boundary, high: protectedView } = selected;
     const sourceRows = rows.filter(row => row.position < boundary);
     const lists = listsAt(boundary);
-    const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at)) * 4) - wrapperCharacters;
+    // Inverse of price: the largest character count whose price (including renderDelta) still fits the target.
+    const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at) - renderDelta) * 4) - wrapperCharacters;
     const maxSummaryCharacters = maxSummaryCharactersAt(boundary);
     // The working set ranks above every other summary item and is paid for from the summary, never from the native tail: up to
     // WORKING_SET_SHARE of what the summary may spend beyond its protected prompts. Whole files only; one that does not fit is skipped.
@@ -812,6 +813,23 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         if (floorAfter + reserveTokens < model.contextWindow && floorAfter < before) {
             return { requestSummary: undefined, compaction: { summary: floorSummary, firstKeptEntryId: entries[floorBoundary]?.id ?? "", tokensBefore: input.tokensBefore,
                 details: { ...detailsAt(floorBoundary), tokensAfter: floorAfter, carriedTarget: floorAfter, view: "shrunk-dialogue", mode: "shrunk" } }, after: floorAfter, mode: "shrunk" };
+        }
+    }
+    // Residual mismatch from actual rendered admission: the assembled offer's facts store can render one token more
+    // than the calibration drafts. Shrink the dialogue fill by the measured excess and re-assemble once.
+    if (after > target && after + reserveTokens < model.contextWindow && after < before && compileInput.ranking.maxBriefChars > 0) {
+        const shrunk = tuck.compileDialogue({ ...compileInput, ranking: { ...compileInput.ranking, maxBriefChars: Math.max(0, compileInput.ranking.maxBriefChars - (after - target) * 4) } });
+        const next = assemble(shrunk.text, boundary);
+        const nextPreviewed = preview(next.summary, boundary);
+        let nextAfter = measure(nextPreviewed.messages, nextPreviewed.typedActions);
+        let nextRequestSummary = requestSummary;
+        if (input.inertGuidance) {
+            const nextInertLedger = ledger.length ? [...actionRecords(lists.actions, listedKeep, outputs, false), ...ledgerRecords(lists.files, listedKeep, definitions, false)] : [];
+            nextRequestSummary = inertSummary([...next.dialogue, ...nextInertLedger, ...keptResults, ...next.thoughts], carried);
+            nextAfter = input.inertGuidance(nextPreviewed.messages, nextRequestSummary);
+        }
+        if (nextAfter <= target && nextAfter < before && nextAfter + reserveTokens < model.contextWindow) {
+            offer = next; after = nextAfter; requestSummary = nextRequestSummary;
         }
     }
     if (after + reserveTokens >= model.contextWindow || after >= before)
