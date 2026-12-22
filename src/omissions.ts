@@ -1,3 +1,4 @@
+import { parseFactsStore, renderAllFactsIntoSummary, renderTranscriptFacts, duplicateIdsOnBranch } from './typed-action-facts';
 import type { ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { forkClosing } from "./tuck/core/format";
 import { buildGlobalIndexById, hasCopiedHistory } from './tuck/core/global-indices';
@@ -99,8 +100,23 @@ type ProjectedMessages = ReturnType<ExtensionContext['sessionManager']['buildSes
 /** The saved conversation as this compactor delivers it: native omissions and ineligible custom quotes removed from its own summaries. A
  * summary of another format (Pi's own /compact before pi-tuck was loaded, an empty draft) cannot be filtered and goes out as it is, as
  * native Pi sends it; the next pi-tuck cut replaces it. Failing closed on it left such a session unable to send any prompt (issue #1). */
-export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy?: RecallPolicy, normalizeClosing = true): ProjectedMessages {
+/** Whether the branch's last cut stored typed facts: such cuts must be
+ * projected on delivery even when history tools are disabled, so the sent
+ * summary matches what pricing measured under denial. */
+export function hasTypedFactsCut(ctx: ExtensionContext): boolean {
+ const branch = ctx.sessionManager.getBranch();
+ const cut = branch.findLast(e => e.type === 'compaction');
+ return cut?.type === 'compaction' && typeof (cut.details as { typedActions?: unknown } | undefined)?.typedActions === 'string';
+}
+
+export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionContext, policy?: RecallPolicy, normalizeClosing = true, lookupAvailable = true, explicitFactsStore?: string): ProjectedMessages {
  const entries = ctx.sessionManager.getEntries(), branch = ctx.sessionManager.getBranch();
+ // Owning cut by source identity: the projection entry whose messages
+ // contribute the compactionSummary. Only the newest compaction contributes
+ // a summary, so this never infers ownership from summary text.
+ const owner = ctx.sessionManager.buildSessionProjection().entries.find(e => e.sourceEntry.type === 'compaction' && e.messages.some(m => m.role === 'compactionSummary'))?.sourceEntry;
+ const ownerStore = explicitFactsStore ?? (owner?.type === 'compaction' ? (owner.details as { typedActions?: string } | undefined)?.typedActions : undefined);
+ const ownerFacts = ownerStore ? parseFactsStore(ownerStore)?.facts : undefined;
  const omitted = omittedSourceIndices(entries, branch);
  const lastCut = branch.findLastIndex(entry => entry.type === 'compaction');
  const cut = branch[lastCut];
@@ -112,14 +128,28 @@ export function projectedMessages(messages: ProjectedMessages, ctx: ExtensionCon
   }
  }
  return messages.map(message => {
-  if (message.role !== 'compactionSummary' || !splitSummary(message.summary)) return message;
-  // Only our summaries need fork guidance. Never consume a planner header fault
-  // while projecting unrelated messages, or silently assume a missing header is original.
-  const header = ctx.sessionManager.getHeader?.();
-  if (header === null) throw new Error('Missing native session header');
-  const copied = hasCopiedHistory(header, entries);
-  const summary = filterCustomQuotes(filterOmittedSummary(message.summary, omitted, entries,
-      cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set(), normalizeClosing), entries, branch, policy, normalizeClosing);
-  return { ...message, summary: copied ? forkClosing(summary) : summary };
+  if (message.role === 'compactionSummary' && splitSummary(message.summary)) {
+   // Only our summaries need fork guidance. Never consume a planner header fault
+   // while projecting unrelated messages, or silently assume a missing header is original.
+   const header = ctx.sessionManager.getHeader?.();
+   if (header === null) throw new Error('Missing native session header');
+   const copied = hasCopiedHistory(header, entries);
+   let summary = filterCustomQuotes(filterOmittedSummary(message.summary, omitted, entries,
+       cut?.type === 'compaction' && cut.summary === message.summary ? afterCut : new Set(), normalizeClosing), entries, branch, policy, normalizeClosing);
+   // New-cut facts render the filtered summary at record level, from the
+   // owning entry's stored facts only; same path prices and delivers.
+   // Without an explicit store, the summary must be the owning entry's own.
+   if (ownerFacts && (explicitFactsStore !== undefined || owner?.type === 'compaction' && owner.summary === message.summary)) {
+    const editedIds = new Set(branch.flatMap(e => e.type === 'context_edit' ? [e.targetId] : []));
+    summary = renderTranscriptFacts(summary, ownerFacts, { lookupAvailable, editedIds, duplicateIds: duplicateIdsOnBranch(branch) });
+   }
+   return { ...message, summary: copied ? forkClosing(summary) : summary };
+  }
+  // Non-transcript summaries: heading renderer from the owning entry's facts.
+  if (message.role === 'compactionSummary' && ownerFacts && (explicitFactsStore !== undefined || owner?.type === 'compaction' && owner.summary === message.summary)) {
+   const editedIds = new Set(branch.flatMap(e => e.type === 'context_edit' ? [e.targetId] : []));
+   return { ...message, summary: renderAllFactsIntoSummary(message.summary, ownerFacts, { lookupAvailable, editedIds, duplicateIds: duplicateIdsOnBranch(branch) }) };
+  }
+  return message;
  });
 }

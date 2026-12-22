@@ -90,8 +90,8 @@ export const requestTokens = (messages: Messages, systemPrompt: string): number 
 	return guardSystem(converted, systemPrompt) + nonSystemTokens(converted);
 };
 /** The saved conversation as the model receives it from this compactor, counted after Pi's conversion. This is the planner's measure too. */
-export const projectedConversationTokens = (messages: Messages, ctx: ExtensionContext, policy?: RecallPolicy): number =>
-	conversationTokens(projectedMessages(messages, ctx, policy));
+export const projectedConversationTokens = (messages: Messages, ctx: ExtensionContext, policy?: RecallPolicy, lookupAvailable = true, explicitFactsStore?: string): number =>
+	conversationTokens(projectedMessages(messages, ctx, policy, true, lookupAvailable, explicitFactsStore));
 /** Raw reserve for the cut planner: the window less the raw tokens that fit the target room, plus the input no cut can remove. */
 export const planningReserve = (window: number, targetRoom: number, factor: number, mandatory: number): number =>
 	window - Math.floor(targetRoom / factor) + mandatory;

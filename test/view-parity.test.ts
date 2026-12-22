@@ -2,13 +2,19 @@ import { test, expect } from 'vitest';
 import { BAND, HOST, ROOM, WINDOW, harness, receiptOf, referenceSystemPart } from './budget-fixture';
 import { projectedConversationTokens, planningReserve } from '../src/budget';
 import { tuck, tuckDraft, tuckObservedDraft, type DraftMode } from '../src/tuck';
+import { projectedMessages } from '../src/omissions';
 
 // Compare saved cuts with independently compiled plans at the numeric targets.
 // The band always goes first; a due cut uses the room only if the band has no
 // draft. Form labels are checked only as diagnostic output after selection.
 interface Planned { mode: DraftMode; after: number; summary: string }
 type Plan = Planned | null;
-const planned = (d: { compaction?: { summary: string }; after?: number; mode?: DraftMode }): Plan => d.compaction ? { mode: d.mode!, after: d.after!, summary: d.compaction.summary } : null;
+const planned = (d: { compaction?: { summary: string; details?: unknown }; after?: number; mode?: DraftMode }, ctx?: Parameters<typeof projectedMessages>[1], lookupAvailable?: boolean): Plan => {
+	if (!d.compaction) return null;
+	const typedActions = (d.compaction.details as { typedActions?: string } | undefined)?.typedActions;
+	const summary = ctx && typedActions ? (projectedMessages([{ role: 'compactionSummary', summary: d.compaction.summary, tokensBefore: 0, timestamp: 0 } as never], ctx, undefined, true, lookupAvailable ?? false, typedActions)[0] as { summary?: string }).summary ?? d.compaction.summary : d.compaction.summary;
+	return { mode: d.mode!, after: d.after!, summary };
+};
 type Expected = { kind: 'none' } | { kind: 'fault' } | { kind: 'cut'; target: 'band' | 'room'; plan: Planned };
 function rule(room: Plan, band: Plan, before: number, mandatory: number, total: number): Expected {
 	const fitsBand = (p: Planned) => p.after < before && p.after + mandatory < BAND;
@@ -21,8 +27,8 @@ const MANDATORY_MANUAL = 12052 + HOST;
 async function manualCut(latest: number) {
 	let found: { band: Plan; room: Plan; before: number } | undefined;
 	const h = await harness({ at: 'prompt', complete: 60000, host: HOST, onBeforeCompact: (event, ctx) => {
-		const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
-		const plan = (limit: number): Plan => planned(tuckDraft(tuck, event, ctx, planningReserve(WINDOW, limit, 1, MANDATORY_MANUAL), measure, {}, true, true));
+		const measure = (messages: Parameters<typeof projectedConversationTokens>[0], explicitFactsStore?: string) => projectedConversationTokens(messages, ctx, undefined, h.extension().getAllTools().some(tool => tool.name === 'tuck_recall'), explicitFactsStore);
+		const plan = (limit: number): Plan => planned(tuckDraft(tuck, event, ctx, planningReserve(WINDOW, limit, 1, MANDATORY_MANUAL), measure, {}, true, true), ctx, h.extension().getAllTools().some(tool => tool.name === 'tuck_recall'));
 		found = { room: plan(ROOM), band: plan(BAND), before: measure(ctx.sessionManager.buildSessionProjection().messages) };
 	} });
 	try {
@@ -63,11 +69,11 @@ test('an operator cut takes a band draft before any room fallback', async () => 
 async function boundary(options: { history: number; oneTurn: boolean; complete: number; fresh?: number }) {
 	const found: { band: Plan; room: Plan; before: number; mandatory: number; total: number }[] = [];
 	const h = await harness({ at: 'tool', host: HOST, ...options, fresh: options.fresh ?? 100, onBoundary: (event: { context: { contextMessages: Parameters<typeof projectedConversationTokens>[0] } }, ctx) => {
-		const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
+		const measure = (messages: Parameters<typeof projectedConversationTokens>[0], explicitFactsStore?: string) => projectedConversationTokens(messages, ctx, undefined, h.extension().getAllTools().some(tool => tool.name === 'tuck_recall'), explicitFactsStore);
 		const saved = event.context.contextMessages, pi = h.extension();
 		const toolsJson = JSON.stringify(pi.getAllTools().filter(t => pi.getActiveTools().includes(t.name)).map(t => ({ name: t.name, description: t.description, parameters: t.parameters })));
 		const mandatory = referenceSystemPart(saved, ctx.getSystemPrompt(), toolsJson) + HOST, before = measure(saved);
-		const plan = (limit: number): Plan => planned(tuckObservedDraft(tuck, { branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before, keepRecentTokens: h.settings.getCompactionSettings(ctx.model).keepRecentTokens }, ctx, planningReserve(WINDOW, limit, 1, mandatory), measure, {}, true));
+		const plan = (limit: number): Plan => planned(tuckObservedDraft(tuck, { branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before, keepRecentTokens: h.settings.getCompactionSettings(ctx.model).keepRecentTokens }, ctx, planningReserve(WINDOW, limit, 1, mandatory), measure, {}, true), ctx, h.extension().getAllTools().some(tool => tool.name === 'tuck_recall'));
 		found.push({ room: plan(ROOM), band: plan(BAND), before, mandatory, total: before + mandatory });
 	} });
 	try {
@@ -129,10 +135,10 @@ test('a tool boundary with different plan forms follows the amount-only rule', a
 async function prompt(options: { history: number; complete: number }) {
 	const found: { band: Plan; room: Plan; before: number; mandatory: number; total: number }[] = [];
 	const h = await harness({ at: 'prompt', host: HOST, ...options, onPrompt: ctx => {
-		const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
+		const measure = (messages: Parameters<typeof projectedConversationTokens>[0], explicitFactsStore?: string) => projectedConversationTokens(messages, ctx, undefined, h.extension().getAllTools().some(tool => tool.name === 'tuck_recall'), explicitFactsStore);
 		const mandatory = h.promptTokens() + h.mandatory + HOST, before = measure(ctx.sessionManager.buildSessionProjection().messages);
 		if (before + mandatory < BAND) return;
-		const plan = (limit: number): Plan => planned(tuckObservedDraft(tuck, { branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before, newPrompt: true, keepRecentTokens: h.settings.getCompactionSettings(ctx.model).keepRecentTokens }, ctx, planningReserve(WINDOW, limit, 1, mandatory), measure, {}, false));
+		const plan = (limit: number): Plan => planned(tuckObservedDraft(tuck, { branchEntries: ctx.sessionManager.getBranch(), tokensBefore: before, newPrompt: true, keepRecentTokens: h.settings.getCompactionSettings(ctx.model).keepRecentTokens }, ctx, planningReserve(WINDOW, limit, 1, mandatory), measure, {}, false), ctx, h.extension().getAllTools().some(tool => tool.name === 'tuck_recall'));
 		found.push({ room: plan(ROOM), band: plan(BAND), before, mandatory, total: before + mandatory });
 	} });
 	try { const r = await h.run(); const entries = r.entries.filter(entry => receiptOf(entry).reason === 'prompt'); return { r, found, cut: entries.length, entry: entries[0] }; } finally { await h.cleanup(); }
