@@ -43,7 +43,7 @@ function resultTextOf(b: Built, item: ReturnType<typeof actionItems>[number]): s
   if (idx === undefined) return '';
   const counted = entries.filter(e => e.type === 'message');
   const entry = counted[idx];
-  return entry?.type === 'message' ? textOf(entry.message.content) : '';
+  return entry?.type === 'message' && 'content' in entry.message ? textOf(entry.message.content) : '';
 }
 
 function render(b: Built, policy: 'unique' | 'policyC' | 'oldest') {

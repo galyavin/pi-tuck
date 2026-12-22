@@ -153,7 +153,8 @@ test('Stefan controls: v1 facts rejected, working-file marker denied renders sou
 import { type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { projectedConversationTokens } from '../src/budget';
 import { projectedMessages } from '../src/omissions';
-import { tuck, tuckObservedDraft } from '../src/tuck';
+import { tuck, tuckObservedDraft, type Measure } from '../src/tuck';
+import type { AgentMessage } from '../src/budget';
 import { renderTranscriptFacts } from '../src/typed-action-facts';
 import { parseRecords, serializeRecords, splitSummary } from '../src/tuck/core/transcript';
 
@@ -193,7 +194,7 @@ test('round-trip: parse/serialize is lossless on a real cut; allowed render is i
 test('end-to-end: real cut -> save -> denied reopen -> restoration, priced==delivered', () => {
   const { manager, ctx } = buildSession();
   const measure = (messages: Parameters<typeof projectedConversationTokens>[0], lookup = true) => projectedConversationTokens(messages, ctx, undefined, lookup);
-  const draft: any = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages) }, ctx, 272000 - 120000, measure, {}, true);
+  const draft: any = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages) }, ctx, 272000 - 120000, measure as Measure, {}, true);
   expect(draft.compaction).toBeDefined();
   manager.appendCompaction(draft.compaction.summary, draft.compaction.firstKeptEntryId, draft.compaction.tokensBefore, draft.compaction.details, true);
   const messages = manager.buildSessionProjection().messages;
@@ -305,7 +306,7 @@ test('pending draft renders from its own explicit facts: denied source-form, res
   const { manager, ctx } = buildSession();
   const measure = (messages: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(messages, ctx);
   const draft: any = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: measure(manager.buildSessionProjection().messages) }, ctx, 272000 - 120000, measure, {}, true);
-  const pendingMessages = [{ role: 'compactionSummary', summary: draft.compaction.summary, tokensBefore: draft.compaction.tokensBefore, timestamp: 0 }, ...manager.buildSessionProjection().messages];
+  const pendingMessages: AgentMessage[] = [{ role: 'compactionSummary', summary: draft.compaction.summary, tokensBefore: draft.compaction.tokensBefore, timestamp: 0 } as AgentMessage, ...manager.buildSessionProjection().messages];
   const store = (draft.compaction.details as any).typedActions;
   const denied = (projectedMessages(pendingMessages, ctx, undefined, true, false, store).find((m: any) => m.role === 'compactionSummary') as any).summary;
   expect(denied).not.toContain('(output: tuck_recall');
