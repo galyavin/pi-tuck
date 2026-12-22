@@ -469,14 +469,14 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const maxListLines = Math.max(MAX_LEDGER_LINES, MAX_ACTION_LINES);
     // List caps are existing ranking policy; only the carried target is a
     // spending limit. Candidate list sizes have fixed, cached line prices.
-    const sizeLists = (reserved: number, reservedRows: number) => {
+    const sizeLists = (reserved: number, reservedRows: number, effectiveTarget = target) => {
         let ledger: TranscriptRecord[] = lists.records, listedKeep = maxListLines;
-        if (price(frameLength(protectedView.cost + reserved + lineCost(ledger), protectedView.rows.length + reservedRows + ledger.length), boundary) > target) {
+        if (price(frameLength(protectedView.cost + reserved + lineCost(ledger), protectedView.rows.length + reservedRows + ledger.length), boundary) > effectiveTarget) {
             ledger = [];
             listedKeep = 0;
             for (let keep = 0; keep <= Math.min(maxListLines, Math.max(lists.files.length, lists.actions.length)); keep++) {
                 const candidate = [...actionRecords(lists.actions, keep), ...ledgerRecords(lists.files, keep)];
-                if (price(frameLength(protectedView.cost + reserved + lineCost(candidate), protectedView.rows.length + reservedRows + candidate.length), boundary) <= target) {
+                if (price(frameLength(protectedView.cost + reserved + lineCost(candidate), protectedView.rows.length + reservedRows + candidate.length), boundary) <= effectiveTarget) {
                     ledger = candidate; listedKeep = keep;
                 }
             }
@@ -523,7 +523,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const customKey = (id: string | undefined) => id !== undefined && (current?.type === "custom_message" && id === current.id || id === steerNotice?.id);
     const sourceKey = (record: TranscriptRecord) => customKey(record.sourceEntryId) ? record.sourceEntryId : record.sourceIndex;
     const keptResults: TranscriptRecord[] = [...orders ?? []], thinking: TranscriptRecord[] = [];
-    const assemble = (compiled: string, at = compiledBoundary) => {
+    const assemble = (compiled: string, at = compiledBoundary, ledgerOverride: readonly TranscriptRecord[] = ledger) => {
         const split = compiled ? splitSummary(compiled) : undefined;
         if (compiled && !split) throw new Error("pi-tuck returned an invalid summary");
         const inputRecords = split ? parseRecords(split.body, split.version) : protectedView.omissions;
@@ -564,7 +564,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         }
         orderByOriginalSource(records, sourceIndices, originals.selectedIds);
         const thoughtOpenings = thinking.filter(record => !moved.has(record.sourceIndex));
-        const summary = render([...records, ...ledger, ...keptResults, ...thoughtOpenings]);
+        const summary = render([...records, ...ledgerOverride, ...keptResults, ...thoughtOpenings]);
         return { summary, dialogue: records, thoughts: thoughtOpenings, records: [...records, ...thoughtOpenings] };
     };
     // Prefix-stable summary: the previous pi-tuck summary's dialogue records are carried verbatim as the oldest part, and only the sources
@@ -815,16 +815,18 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
                 details: { ...detailsAt(floorBoundary), tokensAfter: floorAfter, carriedTarget: floorAfter, view: "shrunk-dialogue", mode: "shrunk" } }, after: floorAfter, mode: "shrunk" };
         }
     }
-    // Residual mismatch from actual rendered admission: the assembled offer's facts store can render one token more
-    // than the calibration drafts. Shrink the dialogue fill by the measured excess and re-assemble once.
-    if (after > target && after + reserveTokens < model.contextWindow && after < before && compileInput.ranking.maxBriefChars > 0) {
-        const shrunk = tuck.compileDialogue({ ...compileInput, ranking: { ...compileInput.ranking, maxBriefChars: Math.max(0, compileInput.ranking.maxBriefChars - (after - target) * 4) } });
-        const next = assemble(shrunk.text, boundary);
+    // Residual mismatch from actual rendered admission: the assembled offer's facts store can render more than the calibration drafts did.
+    // Shrink the brief and re-size the optional ledger against the measured excess, then re-assemble once; keep the original target.
+    if (after > target && after + reserveTokens < model.contextWindow && after < before && (compileInput.ranking.maxBriefChars > 0 || ledger.length > 0)) {
+        const excess = after - target;
+        const shrunk = tuck.compileDialogue({ ...compileInput, ranking: { ...compileInput.ranking, maxBriefChars: Math.max(0, compileInput.ranking.maxBriefChars - excess * 4) } });
+        const nextLedger = sizeLists(0, 0, target - excess).ledger;
+        const next = assemble(shrunk.text, boundary, nextLedger);
         const nextPreviewed = preview(next.summary, boundary);
         let nextAfter = measure(nextPreviewed.messages, nextPreviewed.typedActions);
         let nextRequestSummary = requestSummary;
         if (input.inertGuidance) {
-            const nextInertLedger = ledger.length ? [...actionRecords(lists.actions, listedKeep, outputs, false), ...ledgerRecords(lists.files, listedKeep, definitions, false)] : [];
+            const nextInertLedger = nextLedger.length ? [...actionRecords(lists.actions, listedKeep, outputs, false), ...ledgerRecords(lists.files, listedKeep, definitions, false)] : [];
             nextRequestSummary = inertSummary([...next.dialogue, ...nextInertLedger, ...keptResults, ...next.thoughts], carried);
             nextAfter = input.inertGuidance(nextPreviewed.messages, nextRequestSummary);
         }
