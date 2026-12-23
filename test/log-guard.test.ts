@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -63,5 +63,24 @@ test('a log stream error after the deadline names no full log in the deadline no
 	} finally {
 		if (prev === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prev;
 		cleanup(t);
+	}
+});
+
+test('a TMPDIR below a regular file does not throw: the command returns exit code 0 with its output', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'pi-tuck-mkdir-'));
+	const blocker = join(base, 'blocker');
+	writeFileSync(blocker, 'x');
+	const prev = process.env.TMPDIR;
+	process.env.TMPDIR = join(blocker, 'nested');
+	try {
+		const { pi } = fakePi();
+		const ops = softOperations(pi, 5000);
+		const received: Buffer[] = [];
+		const result = await ops.exec('printf mkdir-output', process.cwd(), { onData: (d: Buffer) => received.push(d) } as never);
+		expect(result.exitCode).toBe(0);
+		expect(Buffer.concat(received).toString()).toContain('mkdir-output');
+	} finally {
+		if (prev === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prev;
+		rmSync(base, { recursive: true, force: true });
 	}
 });

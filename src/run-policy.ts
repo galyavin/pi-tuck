@@ -84,7 +84,7 @@ export function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperat
 			if (timeout !== undefined || (shell.commandTransport ?? "argv") !== "argv") return stock.exec(command, cwd, opts);
 			if (signal?.aborted) return Promise.reject(new Error("aborted"));
 			const dir = `${process.env.TMPDIR || tmpdir()}/pi-softjob`;
-			mkdirSync(dir, { recursive: true });
+			try { mkdirSync(dir, { recursive: true }); } catch { /* the log stream reports it */ }
 			const log = `${dir}/${process.pid}-${++jobCount}.log`;
 			const logStream = createWriteStream(log);
 			// A full temp folder makes the log stream error. Without a handler that error is uncaught and ends Pi;

@@ -5,6 +5,13 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.13]
+
+### Fixed
+
+- A full or unwritable temporary folder no longer ends Pi: background-job logs now fail quietly, the command still runs and its output still reaches the agent, and the notices say the log is unavailable instead of naming a file that was not written.
+
+
 ## [1.19.12]
 
 ### Fixed
