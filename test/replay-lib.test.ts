@@ -15,6 +15,35 @@ const result = (id: string, parentId: string | null, callId: string) =>
 	msg(id, parentId, { role: 'toolResult', toolCallId: callId, toolName: 'bash', isError: false,
 		content: [{ type: 'text', text: 'ok' }], timestamp: 0 });
 
+test('loadRecording leaves out a message removed by a context_edit, links stay in one line', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'replay-lib-'));
+	const path = join(dir, 'session.jsonl');
+	const lines = [
+		{ type: 'session', id: 'h', parentId: null, cwd: '/tmp', timestamp: 0 },
+		user('u1', 'h', 'start'),
+		call('a1', 'u1', 'c1'),
+		result('r1', 'a1', 'c1'),
+		{ type: 'context_edit', id: 'e1', parentId: 'r1', targetId: 'a1', replacement: null, timestamp: 0 },
+		user('u2', 'e1', 'continue'),
+	];
+	writeFileSync(path, lines.map(l => JSON.stringify(l)).join('\n') + '\n');
+	const rec = loadRecording(path);
+	expect(rec.entries.map(e => e.id)).toEqual(['u1', 'r1', 'u2']);
+	expect(rec.entries.map(e => e.parentId)).toEqual([null, 'u1', 'r1']);
+});
+
+test('loadRecording stops on a context_edit that replaces text', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'replay-lib-'));
+	const path = join(dir, 'session.jsonl');
+	const lines = [
+		{ type: 'session', id: 'h', parentId: null, cwd: '/tmp', timestamp: 0 },
+		user('u1', 'h', 'start'),
+		{ type: 'context_edit', id: 'e1', parentId: 'u1', targetId: 'u1', replacement: { content: 'edited' }, timestamp: 0 },
+	];
+	writeFileSync(path, lines.map(l => JSON.stringify(l)).join('\n') + '\n');
+	expect(() => loadRecording(path)).toThrow(/context_edit replaces text/);
+});
+
 test('loadRecording keeps only the active branch when a side branch was given up', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'replay-lib-'));
 	const path = join(dir, 'session.jsonl');

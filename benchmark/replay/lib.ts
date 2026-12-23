@@ -33,11 +33,15 @@ export function loadRecording(path: string): Recording {
 	if (header.type !== "session") throw new Error(`${path}: no session header`);
 	let systemTokens = DEFAULT_SYSTEM_TOKENS;
 	const kept: Entry[] = [];
-	// Only the active branch: a session file also holds side branches that Pi never sends.
+	// What Pi sends: only the active branch, without the messages a later context_edit removed.
 	const byId = new Map(lines.slice(1).map((e: any) => [e.id, e]));
 	const branch: any[] = [];
 	for (let e: any = lines[lines.length - 1]; e; e = byId.get(e.parentId)) branch.push(e);
+	const edits = branch.filter(e => e.type === "context_edit");
+	if (edits.some(e => e.replacement !== null)) throw new Error(`${path}: a context_edit replaces text; the replay only knows removals`);
+	const removed = new Set(edits.map(e => e.targetId));
 	for (const e of branch.reverse()) {
+		if (removed.has(e.id)) continue;
 		if (e.type !== "message") continue; // cuts, model and thinking changes are re-created by the replay; every message stays
 		if (e.message.role === "system") { systemTokens = estimateTokens(e.message) || systemTokens; continue; }
 		kept.push(e);
