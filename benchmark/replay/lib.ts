@@ -33,7 +33,11 @@ export function loadRecording(path: string): Recording {
 	if (header.type !== "session") throw new Error(`${path}: no session header`);
 	let systemTokens = DEFAULT_SYSTEM_TOKENS;
 	const kept: Entry[] = [];
-	for (const e of lines.slice(1)) {
+	// Only the active branch: a session file also holds side branches that Pi never sends.
+	const byId = new Map(lines.slice(1).map((e: any) => [e.id, e]));
+	const branch: any[] = [];
+	for (let e: any = lines[lines.length - 1]; e; e = byId.get(e.parentId)) branch.push(e);
+	for (const e of branch.reverse()) {
 		if (e.type !== "message") continue; // cuts, model and thinking changes are re-created by the replay; every message stays
 		if (e.message.role === "system") { systemTokens = estimateTokens(e.message) || systemTokens; continue; }
 		kept.push(e);
