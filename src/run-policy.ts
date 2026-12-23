@@ -74,7 +74,7 @@ function tailLines(file: string, count: number, maxChars: number): string {
 }
 
 // Operations for the bash tool: same as Pi's local shell, plus stdin from /dev/null, its own process group, a log file and the soft deadline.
-function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
+export function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
 	const stock = pipkg.createLocalBashOperations();
 	return {
 		exec(command, cwd, opts) {
@@ -87,13 +87,17 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
 			mkdirSync(dir, { recursive: true });
 			const log = `${dir}/${process.pid}-${++jobCount}.log`;
 			const logStream = createWriteStream(log);
+			// A full temp folder makes the log stream error. Without a handler that error is uncaught and ends Pi;
+			// once the log is dead, keep the command running and deliver its output to the agent, and say so honestly.
+			let logDead = false;
+			logStream.on("error", () => { logDead = true; });
 			const child = spawn(shell.shell, [...shell.args, command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 			const job: Job = { pgid: child.pid! };
 			jobs.add(job);
 			installExitHandlers();
 			const startedAt = Date.now();
 			let background = false;
-			const feed = (data: Buffer) => { logStream.write(data); if (!background) onData(data); };
+			const feed = (data: Buffer) => { if (!logDead) logStream.write(data); if (!background) onData(data); };
 			child.stdout.on("data", feed);
 			child.stderr.on("data", feed);
 			const onAbort = () => killGroup(job.pgid, "SIGKILL"); // Esc before the deadline kills the whole group
@@ -107,7 +111,7 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
 					setTimeout(() => {
 						child.stdout.destroy(); child.stderr.destroy();
 						jobs.delete(job);
-						logStream.end();
+						if (!logDead) logStream.end();
 						signal?.removeEventListener("abort", onAbort);
 						const exitCode = code ?? 128 + (sig ? osConstants.signals[sig] ?? 0 : 0);
 						if (background) return notify(code, sig);
@@ -124,7 +128,7 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
 					const secs = Math.round(deadlineMs / 1000);
 					onData(Buffer.from(
 						`\n\n[Still running after ${secs}s. It was not stopped and has no time limit. Output so far is above. CPU time used: ${cpuTime(job.pgid)}. ` +
-						`Full log: ${log}. To stop it: kill -TERM -${job.pgid}. ` +
+						`${logDead ? "Log unavailable, the temp folder could not be written." : `Full log: ${log}.`} To stop it: kill -TERM -${job.pgid}. ` +
 						`Pi will send you a message when it ends, so do not poll or sleep waiting for it; carry on with other work or end your turn.]`));
 					done({ exitCode: 0 });
 				}, deadlineMs);
@@ -137,7 +141,7 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
 				const content =
 					`Background job finished (it ran past Pi's ${Math.round(deadlineMs / 1000)}s deadline and was moved to the background).\n` +
 					`Command: ${command.length > 300 ? command.slice(0, 300) + "..." : command}\nWorking directory: ${cwd}\n` +
-					`Result: ${how}, ran ${secs}s. Full log: ${log}\nLast lines of output:\n${tailLines(log, 20, 2000) || "(no output)"}`;
+					`Result: ${how}, ran ${secs}s. ${logDead ? "Log unavailable, the temp folder could not be written." : `Full log: ${log}\nLast lines of output:\n${tailLines(log, 20, 2000) || "(no output)"}`}`;
 				try {
 					pi.sendMessage({ customType: "softjob", content, display: true, details: { command, cwd, log, code, signal: sig } },
 						{ deliverAs: "steer", triggerTurn: true });
