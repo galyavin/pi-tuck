@@ -10,7 +10,7 @@ import { isTextOnly, textOf } from "./tuck/core/content";
 import { readableContentParts } from "./tuck/core/readable-content";
 import { extractPath } from "./tuck/core/tool-args";
 import { serializeRecord, type TranscriptRecord } from "./tuck/core/transcript";
-import { hasCredentialPattern, isSensitivePath } from "./content-observations";
+import { isSensitivePath } from "./content-observations";
 
 /** Whole successful text reads, newest result first. Mutations invalidate earlier calls even when they fail or have no result. */
 export function keptReadCandidates(entries: readonly (SessionEntry | SessionHeader)[], indices: ReadonlyMap<string, number>,
@@ -51,9 +51,9 @@ export function keptReadCandidates(entries: readonly (SessionEntry | SessionHead
 		const read = reads.get(entry.message.toolCallId), sourceIndex = indices.get(entry.id);
 		if (!read || seen.has(read.key) || exclude.has(read.key) || Math.max(allMutated, mutations.get(read.key) ?? -1, mutations.get(pathKey(read.path)) ?? -1) > read.order) continue;
 		const text = textOf(entry.message.content);
-		// Shared disclosure eligibility: sensitive paths and credential-shaped content keep
-		// their locator only; the full read text is never newly disclosed.
-		if (!text.length || sourceIndex === undefined || !resolvable(entry) || isSensitivePath(read.path) || hasCredentialPattern(text)) continue;
+		// Sensitive paths keep their locator only; whole reads are kept as recorded (the
+		// credential pattern still gates file excerpts and action output, not whole reads).
+		if (!text.length || sourceIndex === undefined || !resolvable(entry) || isSensitivePath(read.path)) continue;
 		seen.add(read.key);
 		records.push({ kind: "section", title: "Kept-read", sourceIndex,
 			text: `read ${read.path} (as recorded at #${sourceIndex}; text returned by this file read):\n${text}` });

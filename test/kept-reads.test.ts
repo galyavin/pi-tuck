@@ -69,6 +69,26 @@ test.each([{ offset: 1 }, { limit: 5 }, { offset: 0, limit: 0 }])('partial reads
 	expect(candidatesOf(s).map(row => row.text!.split('\n')[1])).toEqual(['whole']);
 });
 
+test('a whole read mentioning secrets in prose stays as a kept read', () => {
+	const s = fixture([{ path: 'SKILL.md', text: 'No secrets: say where they live.\n' }]);
+	expect(candidatesOf(s).map(row => row.text!.split('\n')[1])).toEqual(['No secrets: say where they live.']);
+});
+
+test('a whole read with sk- inside a longer word stays as a kept read', () => {
+	const s = fixture([{ path: 'RESEARCH_THESIS.md', text: 'See task-12345678 for the result.\n' }]);
+	expect(candidatesOf(s).map(row => row.text!.split('\n')[1])).toEqual(['See task-12345678 for the result.']);
+});
+
+test.each(['.env', 'secret.txt'])('a whole read of a sensitive path is left out: %s', path => {
+	const s = fixture([{ path, text: 'export const API_KEY = "sk-live-abcdefgh1234";\n' }]);
+	expect(candidatesOf(s)).toEqual([]);
+});
+
+test('a whole read with credential-shaped content stays (the pattern gates excerpts and action output, not whole reads)', () => {
+	const s = fixture([{ path: 'notes.md', text: 'token: ghp_abcdefghijklmnopqrstuvwx\n' }]);
+	expect(candidatesOf(s)).toHaveLength(1);
+});
+
 const bash = (command: string): Call => ({ name: 'bash', path: '', args: { command }, noResult: true });
 test.each(['sed -i s/old/new/ src/a.ts', 'prettier --write ./src/../src/a.ts', 'cat src/a.ts > src/a.ts',
 	'find src/a.ts -exec touch {} \\;', 'find src/a.ts -delete', 'find . -fprint src/a.ts', 'sed -n -i p src/a.ts',
