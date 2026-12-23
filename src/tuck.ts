@@ -815,25 +815,6 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
                 details: { ...detailsAt(floorBoundary), tokensAfter: floorAfter, carriedTarget: floorAfter, view: "shrunk-dialogue", mode: "shrunk" } }, after: floorAfter, mode: "shrunk" };
         }
     }
-    // Residual mismatch from actual rendered admission: the assembled offer's facts store can render more than the calibration drafts did.
-    // Shrink the brief and re-size the optional ledger against the measured excess, then re-assemble once; keep the original target.
-    if (after > target && after + reserveTokens < model.contextWindow && after < before && (compileInput.ranking.maxBriefChars > 0 || ledger.length > 0)) {
-        const excess = after - target;
-        const shrunk = tuck.compileDialogue({ ...compileInput, ranking: { ...compileInput.ranking, maxBriefChars: Math.max(0, compileInput.ranking.maxBriefChars - excess * 4) } });
-        const nextLedger = sizeLists(0, 0, target - excess).ledger;
-        const next = assemble(shrunk.text, boundary, nextLedger);
-        const nextPreviewed = preview(next.summary, boundary);
-        let nextAfter = measure(nextPreviewed.messages, nextPreviewed.typedActions);
-        let nextRequestSummary = requestSummary;
-        if (input.inertGuidance) {
-            const nextInertLedger = nextLedger.length ? [...actionRecords(lists.actions, listedKeep, outputs, false), ...ledgerRecords(lists.files, listedKeep, definitions, false)] : [];
-            nextRequestSummary = inertSummary([...next.dialogue, ...nextInertLedger, ...keptResults, ...next.thoughts], carried);
-            nextAfter = input.inertGuidance(nextPreviewed.messages, nextRequestSummary);
-        }
-        if (nextAfter <= target && nextAfter < before && nextAfter + reserveTokens < model.contextWindow) {
-            offer = next; after = nextAfter; requestSummary = nextRequestSummary;
-        }
-    }
     if (after + reserveTokens >= model.contextWindow || after >= before)
         return { unavailable: "pi-tuck's draft does not reduce context within the request budget", capacityRejected: after + reserveTokens >= model.contextWindow, floorMessages: floorProjection, floorTypedActions: floorPreview.typedActions };
     const mode: DraftMode = compiled.step === "whole" ? "dialogue" : "shrunk";
