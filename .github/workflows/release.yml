@@ -32,7 +32,7 @@ permissions:
 jobs:
   publish:
     if: github.event_name == 'push'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       # Full history: test/part6-tail-parity.test.ts exports the pinned Part 6 reference commit with git archive.
       - uses: actions/checkout@v4
