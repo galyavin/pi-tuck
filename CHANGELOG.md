@@ -5,6 +5,13 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.14]
+
+### Fixed
+
+- Whole file reads are kept in the summary behind the sensitive-path check only; harmless files that merely mention secrets in prose are no longer dropped.
+
+
 ## [1.19.13]
 
 ### Fixed
