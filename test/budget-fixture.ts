@@ -60,8 +60,8 @@ export interface Options {
  /** Open with a thrashing branch: a read, a cut, and the same unchanged read again soon after it. With `lengthStopOutput`, a reply of that
   * many output tokens then stops at its length limit. */
  thrash?: { lengthStopOutput?: number };
- /** Open with a cut, then `replies` replies whose recorded prompts start at `kept` tokens and grow by `growth` each: the lean line's inputs. */
- lean?: { firstCut?: boolean; kept: number; growth: number; replies: number; cached?: boolean; output?: number };
+ /** Open with a cut, then `replies` replies whose recorded prompts start at `kept` tokens and grow by `growth` each: the cold-cache charge's inputs. */
+ growth?: { firstCut?: boolean; kept: number; growth: number; replies: number; cached?: boolean; output?: number };
  /** Start a fresh AgentSession from a saved branch, including learned-budget receipts. */
  branch?: SessionEntry[];
  /** Capture normalized request hashes only for comparisons that need them. */
@@ -454,14 +454,14 @@ export async function harness(options: Options) {
    if (options.thrash.lengthStopOutput) reply.usage.output = reply.usage.totalTokens = options.thrash.lengthStopOutput;
    manager.appendMessage(reply);
   }
-  if (options.lean) {
-   if (!options.lean.firstCut) manager.appendCompaction(serializeTranscript([{ kind: 'omission', reason: 'Earlier work, summarized.' }]) + DIALOGUE_SUFFIX, '', 1000, { compactor: 'pi-tuck', version: 2, adapter: 'standalone', keptUserTurns: 0 }, true);
-   for (let i = 0; i < options.lean.replies; i++) {
+  if (options.growth) {
+   if (!options.growth.firstCut) manager.appendCompaction(serializeTranscript([{ kind: 'omission', reason: 'Earlier work, summarized.' }]) + DIALOGUE_SUFFIX, '', 1000, { compactor: 'pi-tuck', version: 2, adapter: 'standalone', keptUserTurns: 0 }, true);
+   for (let i = 0; i < options.growth.replies; i++) {
     const reply = replyOf([{ type: 'text', text: `Step ${i}.` }]);
-    reply.usage.input = reply.usage.totalTokens = options.lean.kept + i * options.lean.growth;
+    reply.usage.input = reply.usage.totalTokens = options.growth.kept + i * options.growth.growth;
     // `cached`: each reply after the first read the whole previous prompt from the server's cache.
-    if (options.lean.cached && i > 0) { reply.usage.cacheRead = options.lean.kept + (i - 1) * options.lean.growth; reply.usage.input -= reply.usage.cacheRead; }
-    if (options.lean.output) reply.usage.output = options.lean.output;
+    if (options.growth.cached && i > 0) { reply.usage.cacheRead = options.growth.kept + (i - 1) * options.growth.growth; reply.usage.input -= reply.usage.cacheRead; }
+    if (options.growth.output) reply.usage.output = options.growth.output;
     manager.appendMessage(reply);
    }
   }

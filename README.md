@@ -27,7 +27,6 @@ Three agents worked for 72 hours on one local model with a 272k window (later 23
 ### Long-session studies
 
 - In our 97-task long-session study, synthetic timestamps shortened native Pi's reply limits. We cannot tell how much this affected cost or tasks solved. [Study and limitations](benchmark/RESULTS-AGED-STUDIO-2.md).
-- **10 long tasks on a local Qwen server, 1.16.2 against 1.16.1:** about 17% lower token cost per solved task (0.89M against 1.07M priced tokens). Both versions solved all 10 with no run ending at the turn limit, so this compares cost, not quality.
 
 ## Use
 
@@ -51,7 +50,7 @@ To pin a release, add its version: `pi install npm:pi-tuck@<version>` (see [Rele
 - A cut replaces older turns in the model's context with a summary. The full session stays saved.
 - The summary keeps the current prompt, the first prompt, recent turns, the newest output of commands a prompt told the agent to run, and pointers to files and tool actions.
 - Files the agent wrote or edited since the last prompt, and files it read more than once, ride whole after the summary while they fit, if the file on disk still matches.
-- At large windows, pi-tuck trims earlier and smaller when that costs less overall. Each summary starts with the previous summary's dialogue unchanged, so a provider's prompt cache can serve that part again.
+- Each summary starts with the previous summary's dialogue unchanged, so a provider's prompt cache can serve that part again.
 - When a reply spends its whole output on thinking, pi-tuck makes room and asks the model to act.
 - When a reply comes back empty, with no tool call and no text, pi-tuck asks the model once more, so the agent keeps working instead of stopping mid-task.
 - On a llama.cpp server that usually serves the prompt from its cache, a large request (at least half the size at which pi-tuck would trim anyway) that finds the cache cold is stopped and resent after a trim, so the server processes the summary instead of the whole context.

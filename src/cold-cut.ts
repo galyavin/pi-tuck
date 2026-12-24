@@ -2,6 +2,7 @@ import { createAssistantMessageEventStream, type Api, type AssistantMessageEvent
 import type { ApiStreamSimpleFunction } from "@earendil-works/pi-ai/compat";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cutEpochs, promptTokens } from "./epochs";
+import { rereadsAfterCuts } from "./thrash";
 
 /**
  * Cold-cache cut. On a server that usually serves the carried prefix from its cache, a large request that starts cold re-processes the
@@ -23,6 +24,38 @@ export const COLD_REPORT_MS = 15_000;
 export const COLD_FLOOR_SHARE = 0.5;
 /** The receipt reason of a cold-cache cut. */
 export const COLD_CUT_REASON = "cold-cut";
+
+/** Holding cost of a context token per request, as a share of its fresh price: a cached re-send costs about a tenth. */
+export const COLD_HOLDING = 0.1;
+/** Extra requests one cut causes before the work is back where it was, measured as the paired turn gap per extra cut on long sessions. */
+export const COLD_REWORK_TURNS = 4.3;
+
+export interface ColdInputs { kept: number; growth: number; rereads: number; output: number; samples: number; cuts: number; sinceCut: number }
+/** The quantities the cold-cache charge is built from, read from the branch's recorded usage only. `kept` (K): the prompt of the first reply after
+ * the latest cut, what that cut left (system, summary, kept turns, carried files). `growth` (δ): the mean rise of the prompt between
+ * consecutive replies with no cut between. `rereads` (R): the mean tokens per cut of unchanged files re-read soon after it (thrash.ts).
+ * `output`: the mean output tokens per reply. */
+export function coldInputs(branch: readonly SessionEntry[]): ColdInputs {
+	// Epochs place each reply under the cut it was sent with (epochs.ts): growth is measured only inside an epoch, never across a cut.
+	const { epoch, opens, compactions } = cutEpochs(branch);
+	let kept = 0, previous: number | undefined, previousEpoch = -1, sum = 0, samples = 0, out = 0, replies = 0, sinceCut = 0;
+	branch.forEach((entry, i) => {
+		if (entry.type === "compaction" && epoch[i] !== previousEpoch && previousEpoch >= 0) { kept = 0; previous = undefined; }
+		const prompt = promptTokens(entry);
+		if (prompt === undefined) return;
+		if (entry.type === "message" && entry.message.role === "assistant") { out += entry.message.usage?.output ?? 0; replies++; }
+		sinceCut = opens[i] ? 1 : sinceCut + 1;
+		if (opens[i]) kept = prompt;
+		else if (previous !== undefined && epoch[i] === previousEpoch) { sum += prompt - previous; samples++; }
+		previous = prompt; previousEpoch = epoch[i];
+	});
+	const { cuts, tokens } = rereadsAfterCuts(branch);
+	return { kept, growth: samples ? sum / samples : 0, rereads: cuts ? tokens / cuts : 0, output: replies ? out / replies : 0, samples, cuts: compactions, sinceCut };
+}
+
+/** W: the rework one cut causes, in fresh input tokens: COLD_REWORK_TURNS requests of h·K + δ + output at `outputPrice`. */
+export const coldRework = ({ kept, growth, output }: ColdInputs, outputPrice: number) =>
+	COLD_REWORK_TURNS * (COLD_HOLDING * kept + growth + outputPrice * output);
 
 const usage = (entry: SessionEntry) => entry.type === "message" && entry.message.role === "assistant" ? entry.message.usage : undefined;
 
