@@ -97,8 +97,8 @@
 		"lowYieldShare": 0,
 		"carriedMean": 21436,
 		"carriedMax": 21436,
-		"summaryCharsMean": 27539,
-		"summaryCharsMax": 27539,
+		"summaryCharsMean": 30698,
+		"summaryCharsMax": 30698,
 		"refusals": 0,
 		"medianCutMs": 4.3,
 		"cutPerReference": 2.14
@@ -136,8 +136,8 @@
 		"lowYieldShare": 0,
 		"carriedMean": 18648,
 		"carriedMax": 20853,
-		"summaryCharsMean": 31625,
-		"summaryCharsMax": 38305,
+		"summaryCharsMean": 34810,
+		"summaryCharsMax": 38337,
 		"refusals": 0,
 		"medianCutMs": 9.8,
 		"cutPerReference": 6.16

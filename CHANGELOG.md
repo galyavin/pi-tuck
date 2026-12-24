@@ -5,12 +5,19 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.14]
+
+### Fixed
+
+- Trims now keep to their planned size instead of running a little over.
+- Content from known secret files and recognised credentials stays out of file and action summaries.
+- Action entries carry more facts about what was done, with memory kept bounded on large histories.
+
 ## [1.19.13]
 
 ### Fixed
 
 - A full or unwritable temporary folder no longer ends Pi: background-job logs now fail quietly, the command still runs and its output still reaches the agent, and the notices say the log is unavailable instead of naming a file that was not written.
-
 
 ## [1.19.12]
 

@@ -49,6 +49,25 @@ export function definitionLines(content: string, firstLine = 1): string | undefi
   return selected.length ? selected.join("\n") : undefined;
 }
 
+
+/** Shared disclosure eligibility for summary excerpts (file definitions and action tails).
+ * The credential pattern mirrors the diagnostics restriction; sensitive paths are matched by
+ * basename or path segment. Locators are never affected — only newly disclosed content. */
+export const CREDENTIAL_PATTERN = /(?:Bearer\s+\S+|Basic\s+\S+|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|passwd|secret|api[_ -]?key|access[_ -]?key|private[_ -]?key|token)[\w-]*\s*[:=]\s*\S+)/iu;
+export const hasCredentialPattern = (text: string): boolean => CREDENTIAL_PATTERN.test(text);
+/** The row text with credential-shaped matches replaced, as diagnostics redacts incident records. */
+export const redactCredentialPatterns = (text: string): string => text.replace(new RegExp(CREDENTIAL_PATTERN.source, CREDENTIAL_PATTERN.flags.replace("u", "gu")), "[credential-pattern excluded]");
+export const isSensitivePath = (path: string): boolean => {
+  const segments = path.split(/[\\/]+/u);
+  const base = segments.at(-1) ?? "";
+  if (base.startsWith(".env") || /^secret/i.test(base) || /credentials?/i.test(base)
+    || /\.(?:pem|key|p12|pfx)$/i.test(base) || /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i.test(base) || base === ".netrc") return true;
+  const aws = segments.indexOf(".aws");
+  if (aws >= 0 && segments[aws + 1] === "credentials") return true;
+  const ssh = segments.indexOf(".ssh");
+  return ssh >= 0 && !base.endsWith(".pub") && !/^(config|known_hosts|authorized_keys)$/i.test(base);
+};
+
 export interface FileObservation { text: string; sourceIndex: number }
 
 /** The newest available content for each requested path, including operations in the kept tail.
@@ -61,6 +80,9 @@ export function fileObservations(paths: ReadonlySet<string>, entries: readonly S
   const reads = new Map<string, { path: string; generation: number; firstLine: number }>();
   const remember = (path: string, content: string, sourceIndex: number | undefined, firstLine = 1) => {
     known.delete(path);
+    // Shared disclosure eligibility: sensitive paths and credential-shaped content keep
+    // their locator only; no definition excerpt is newly disclosed.
+    if (isSensitivePath(path) || hasCredentialPattern(content)) return;
     const text = sourceIndex === undefined ? undefined : definitionLines(content, firstLine);
     if (text && sourceIndex !== undefined) known.set(path, { text, sourceIndex });
   };
