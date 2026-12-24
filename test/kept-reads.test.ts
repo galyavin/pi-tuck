@@ -331,11 +331,11 @@ test('a kept whole read suppresses a definition map for a Windows alias last rea
 	expect(files[0]!.text).not.toContain('(definitions as of #');
 });
 
-test('without read candidates the summary is byte-identical to the arm F (41bf248) fixture', () => {
+test('without read candidates the summary is byte-identical to the CORE fixture', () => {
 	const s = fixture([{ name: 'write', path: 'out.txt', text: 'written' }]);
 	const summary = draftOf(s).compaction.summary;
 	expect(keptOf(summary)).toEqual([]);
-	expect(createHash('sha256').update(summary).digest('hex')).toBe('209ac35348e109e3d57a84d1b844e78d89a1528ca4a82ea0fa83faebe9c61ce4');
+	expect(createHash('sha256').update(summary).digest('hex')).toBe('d3b86f947af99b42b904ba5076e218666e038a538f9437243f62629573c867bc');
 });
 
 test('native omission of a kept result removes its own record and preserves the other kept read', () => {

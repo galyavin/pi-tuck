@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { estimateTokens, SettingsManager, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
-import { bandOf, conversationTokens, DEFAULT_CUT_AT, requestTokens, tailExtraTokens, TRIGGER_MARGIN_FRACTION } from '../src/budget';
+import { bandOf, conversationTokens, DEFAULT_CUT_AT, requestTokens, TRIGGER_MARGIN_FRACTION } from '../src/budget';
 import { assertNativeToolRounds } from '../src/protocol';
 import { carriesPrompt } from '../src/request-capacity';
 import { tuck, tuckDraft, tuckObservedDraft } from '../src/tuck';
@@ -26,8 +26,7 @@ test.each([16384, 49152, 262144])('post-cut headroom meets native keep-recent at
   expect(carried - summaryTokens).toBeLessThanOrEqual(keepRecentTokens + offset);
   expect(band - carried).toBeGreaterThanOrEqual(room - (offset + keepRecentTokens + summaryTokens));
   expect((draft.compaction.details as { carriedTarget: number }).carriedTarget).toBeLessThanOrEqual(keepRecentTokens + offset);
-  // At large windows the extra raw tail grows the carry past the old target by its own allowance.
-  expect(draft.after).toBeLessThanOrEqual((draft.compaction.details as { carriedTarget: number }).carriedTarget + tailExtraTokens(f.ctx.model.contextWindow));
+  expect(draft.after).toBeLessThanOrEqual((draft.compaction.details as { carriedTarget: number }).carriedTarget);
   assertNativeToolRounds(messages);
 });
 

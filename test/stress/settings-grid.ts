@@ -536,7 +536,8 @@ async function drive(h: Harness, body: string, ms: number): Promise<'ended' | 'h
 }
 
 /** What a run is compared on: a summary quotes entry ids and stamps, and those are fresh every run and say nothing about what pi-tuck decided. */
-const stripTimes = (s: string) => s.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').replace(/\b01[0-9A-HJKMNP-TV-Z]{24}\b/g, 'ID').replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, 'ID');
+const stripTimes = (s: string) => s.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').replace(/\b01[0-9A-HJKMNP-TV-Z]{24}\b/g, 'ID').replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, 'ID')
+ .replace(/^#[0-9a-f]{6,10}:/gm, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)').replace(/first [0-9a-f]{6,10}, last [0-9a-f]{6,10}/g, 'first ID, last ID');
 
 /** Run one cell: six prompts of mixed size with tool rounds of mixed result size, and every rule applied as it goes. */
 export async function runCell(cell: Cell, hooks?: GridHooks): Promise<Run> {
