@@ -5,6 +5,14 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.19.15]
+
+### Fixed
+
+- Legacy cleanup no longer creates `~/.pi/agent` or its marker on a machine that never had one; the marker is written only into an agent folder that already exists (issue #5).
+- Incident logs follow `XDG_STATE_HOME` when it is set; the default `~/.local/state` is unchanged.
+
+
 ## [1.19.14]
 
 ### Fixed
