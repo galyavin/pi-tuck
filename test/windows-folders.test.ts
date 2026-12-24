@@ -44,7 +44,7 @@ test('Windows checks and writes the joined home marker without inspecting or del
   const notices: string[] = [];
   await cleanupLegacyFiles({ hasUI: true, ui: { notify: (message: string) => notices.push(message) } } as unknown as ExtensionContext);
   const marker = win32.join(agent, 'pi-tuck-semantic-removed');
-  expect(state.stats).toEqual([agent, marker]);
+  expect(state.stats).toEqual([marker, agent]);
   expect(state.removed).toEqual([]);
   expect(state.markers).toEqual([[marker, '', { flag: 'wx' }]]);
   expect(notices).toEqual([]);
