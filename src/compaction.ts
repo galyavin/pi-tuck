@@ -25,8 +25,7 @@ import { MAX_RECALL_CHARACTERS, MAX_RECALL_ENTRY_ID_CHARACTERS, MAX_RECALL_QUERY
 
 import { tuck, tuckDraft, tuckObservedDraft, tuckRecall } from "./tuck.js";
 import { thrashing } from "./thrash.js";
-import { leanInputs, leanLine, leanRework } from "./lean.js";
-import { COLD_CUT_REASON, COLD_FLOOR_SHARE, COLD_HIT_SHARE, hitShare, lastCutWasCold, warmSinceColdCut, type ColdArm } from "./cold-cut.js";
+import { COLD_CUT_REASON, COLD_FLOOR_SHARE, COLD_HIT_SHARE, coldInputs, coldRework, hitShare, lastCutWasCold, warmSinceColdCut, type ColdArm } from "./cold-cut.js";
 import { CONTINUATION_CACHE_MISS, LOADED_VERSION, statusText } from "./status.js";
 import { ImageRecallInput, historyImage, historyAround } from "./history-image.js";
 import { notify } from "./notify.js";
@@ -552,41 +551,28 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const cap = Math.min(hardLine, inputFor(ctx, reply)) - Math.ceil(Math.max(0, room) * TRIGGER_MARGIN_FRACTION);
         return Math.min(cap, settingsFor().getCompactionSettings(ctx.model).keepRecentTokens);
     };
-    // Lean line (lean.ts): once the branch has a cut and a measured growth rate, a cut also becomes due at K + sqrt(2(K + R + W)·δ / h), the
-    // economic order quantity of the context, when that is below the line above. Never later than it, and admission is unchanged: a cut it
-    // asks for is opportunistic, so one that cannot be planned is no cut. Off where the thrash line is off, and on a free model (input and
-    // cache-read prices both 0, 1.12.0): there a held token costs nothing, so an early cut only spends prefill time.
-    const leanLimit = (ctx: ExtensionContext): number | undefined => {
-        if (options.cutAt !== undefined || options.requestReserve || !ctx.model || preservePrefix(ctx)) return undefined;
-        const price = outputPrice(ctx);
-        return price === undefined ? undefined : leanLine(ctx.sessionManager.getBranch(), price);
-    };
     // The output price as a multiple of the fresh input price; undefined on a free model (input and cache-read prices both 0).
     const outputPrice = (ctx: ExtensionContext): number | undefined => {
         const cost = ctx.model?.cost;
         if (!cost?.input && !cost?.cacheRead) return undefined;
         return cost?.input ? (cost.output ?? 0) / cost.input : 0;
     };
-    // A cut the lean line makes due inside the band is sized by that line, not by the tenth-of-the-room rule for opportunistic cuts.
-    const usefulOnlyAt = (total: number, band: number, lean: number | undefined, ctx: ExtensionContext) =>
-        options.cutAt === undefined && !(lean !== undefined && fits(total, band, ctx));
-    const leanDueAt = (total: number, band: number, lean: number | undefined, ctx: ExtensionContext) =>
-        options.cutAt === undefined && lean !== undefined && fits(total, band, ctx);
+    // With no explicit cut point, an opportunistic cut must free a tenth of the room; a due cut is not asked.
+    const usefulOnlyAt = () => options.cutAt === undefined;
     /** The cut point in tokens, for the operator (`/tuck`, the footer): the band the triggers use, from the same limits. Reads only. */
     const cutPoint = (ctx: ExtensionContext): number | undefined => {
         if (!active() || !ctx.model || stateFor(ctx).kind !== "active") return undefined;
-        try { const { room } = limits(ctx), band = Math.min(Math.max(decisionBand(ctx, room), triggerLine(ctx, room) ?? 0), leanLimit(ctx) ?? Infinity); return band > 0 ? band : undefined; } catch { return undefined; }
+        try { const { room } = limits(ctx), band = Math.max(decisionBand(ctx, room), triggerLine(ctx, room) ?? 0); return band > 0 ? band : undefined; } catch { return undefined; }
     };
-    /** Which line sets the cut point now, for `/tuck`: the lean line, the thrash line, or neither (the band). Reads only. */
-    const activeTrigger = (ctx: ExtensionContext): "lean" | "thrash" | undefined => {
+    /** Which line sets the cut point now, for `/tuck`: the thrash line, or neither (the band). Reads only. */
+    const activeTrigger = (ctx: ExtensionContext): "thrash" | undefined => {
         if (!active() || !ctx.model || stateFor(ctx).kind !== "active") return undefined;
         try {
-            const { room } = limits(ctx), band = decisionBand(ctx, room), thrash = triggerLine(ctx, room), lean = leanLimit(ctx);
-            const line = Math.max(band, thrash ?? 0);
-            return lean !== undefined && lean < line ? "lean" : thrash !== undefined && thrash > band ? "thrash" : undefined;
+            const { room } = limits(ctx), band = decisionBand(ctx, room), thrash = triggerLine(ctx, room);
+            return thrash !== undefined && thrash > band ? "thrash" : undefined;
         } catch { return undefined; }
     };
-    // The line the window triggers cut at (the band or the thrash line), without the lean line; Infinity when unknown, so nothing fires.
+    // The line the window triggers cut at (the band or the thrash line), without the thrash line it is the band; Infinity when unknown, so nothing fires.
     const normalLine = (ctx: ExtensionContext): number => {
         try { const { room } = limits(ctx); return Math.max(decisionBand(ctx, room), triggerLine(ctx, room) ?? 0); } catch { return Infinity; }
     };
@@ -803,15 +789,14 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             // trigger would: nothing below the band, an opportunistic cut inside it, a due cut at or above the room. A refusal is a plain
             // cancel (Pi reports it as aborted), never a failure.
             let thresholdOpportunistic = false;
-            const lean = leanLimit(ctx);
             if (event.reason === "threshold") {
-                const gate = gateCut({ total: before + mandatory, mandatory, room, band, trigger: triggerLine(ctx, room), lean, fits: (tokens, limit) => fits(tokens, limit, ctx) });
+                const gate = gateCut({ total: before + mandatory, mandatory, room, band, trigger: triggerLine(ctx, room), fits: (tokens, limit) => fits(tokens, limit, ctx) });
                 if (gate.kind !== "plan") return { cancel: true };
                 thresholdOpportunistic = gate.opportunistic;
             }
             // Pi checks old history before appending a new idle prompt. During an active run/manual cut the latest admitted input stays protected.
             const decide = (targetRoom = room, targetBand = band) => chooseCut({
-                before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), usefulOnly: usefulOnlyAt(before + mandatory, targetBand, lean, ctx), leanDue: leanDueAt(before + mandatory, targetBand, lean, ctx),
+                before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), usefulOnly: usefulOnlyAt(),
                 opportunistic: thresholdOpportunistic,
                 unreduced: "Compaction did not reduce context within the estimated request budget",
                 plan: (target): Plan<CutPlan> => {
@@ -979,12 +964,11 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             throw new CapacityError("Incoming Pi prompt and response reserve cannot fit the estimated request budget");
         // A cut removes only conversation. If the mandatory request, host input included, does not fit by itself, no cut can
         // help: leave it to the complete-context guard, which fails closed.
-        const lean = leanLimit(ctx);
-        const gate = gateCut({ total: before + mandatory, mandatory, room, band, trigger: triggerLine(ctx, room), lean, fits: (tokens, limit) => fits(tokens, limit, ctx) });
+        const gate = gateCut({ total: before + mandatory, mandatory, room, band, trigger: triggerLine(ctx, room), fits: (tokens, limit) => fits(tokens, limit, ctx) });
         if (gate.kind === "none") return;
         const previousSummary = saved.find(message => message.role === "compactionSummary")?.summary;
         const decide = (targetRoom: number, targetBand: number, opportunistic: boolean) => chooseCut({
-            before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), usefulOnly: usefulOnlyAt(before + mandatory, targetBand, lean, ctx), leanDue: leanDueAt(before + mandatory, targetBand, lean, ctx), opportunistic,
+            before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), usefulOnly: usefulOnlyAt(), opportunistic,
             unreduced: "Incoming prompt compaction did not reduce context within the estimated request budget",
             plan: (target): Plan<CutPlan> => {
                 const reserve = planReserve(target, targetRoom, targetBand, mandatory, ctx);
@@ -1115,12 +1099,12 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const decide = (targetRoom = room, targetBand = band, required = false) => {
             previews = [];
             floorKept = undefined;
-            const before = measure(saved), lean = targetBand === band ? leanLimit(ctx) : undefined;
+            const before = measure(saved);
             const gate = required && fits(mandatory, targetRoom, ctx) ? { kind: "plan" as const, opportunistic: false } :
-                gateCut({ total: before + mandatory, mandatory, room: targetRoom, band: targetBand, trigger: targetBand === band ? triggerLine(ctx, room) : undefined, lean, fits: (tokens, limit) => fits(tokens, limit, ctx) });
+                gateCut({ total: before + mandatory, mandatory, room: targetRoom, band: targetBand, trigger: targetBand === band ? triggerLine(ctx, room) : undefined, fits: (tokens, limit) => fits(tokens, limit, ctx) });
             if (gate.kind !== "plan") return gate;
             return chooseCut({
-            opportunistic: gate.opportunistic, mandatory, before, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), usefulOnly: usefulOnlyAt(before + mandatory, targetBand, lean, ctx), leanDue: leanDueAt(before + mandatory, targetBand, lean, ctx),
+            opportunistic: gate.opportunistic, mandatory, before, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), usefulOnly: usefulOnlyAt(),
             unreduced: "Tool-loop preflight compaction did not reduce context within the estimated request budget",
             plan: (target): Plan<CutPlan> => {
                 const reserve = planReserve(target, targetRoom, targetBand, mandatory, ctx);
@@ -1421,9 +1405,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const previousSummary = saved.find(message => message.role === "compactionSummary")?.summary;
         const previousClips = new Map(clips());
         const measure = measureFor(ctx);
-        // A cold-cache cut is opportunistic and, like a cut the lean line asks for, must free a quarter of what it replaces.
+        // A cold-cache cut is opportunistic and must free a quarter of what it replaces.
         const decide = (targetRoom: number, targetBand: number, cold = false): Decision<CutPlan> => !fits(mandatory, targetRoom, ctx) ? { kind: "defer" } : chooseCut({
-            before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), opportunistic: cold, ...(cold ? { leanDue: true } : {}),
+            before, mandatory, room: targetRoom, band: targetBand, fits: (tokens, limit) => fits(tokens, limit, ctx), opportunistic: cold, ...(cold ? { coldDue: true } : {}),
             unreduced: "Tool-loop preflight compaction did not reduce context within the estimated request budget",
             plan: (target): Plan<CutPlan> => {
                 const reserve = planReserve(target, targetRoom, targetBand, mandatory, ctx);
@@ -1512,12 +1496,12 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report.
     const coldMark = (model: { provider: string; api: string; id: string }) => { coldReport ??= { provider: model.provider, api: model.api, id: model.id }; };
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
-    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (lean.ts). On a free model W is 0.
+    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (cold-cut.ts). On a free model W is 0.
     const coldCut = (candidate: NonNullable<typeof coldCandidate>, total: number, cache: number): TranscriptContext | undefined => {
         const { ctx, messages, tokens } = candidate;
         if (standDown(ctx) || !active() || failure() || run?.phase !== "admitted" || view(ctx).pending) return undefined;
-        const inputs = leanInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
-        const charge = inputs.rereads + (price === undefined ? 0 : leanRework(inputs, price));
+        const inputs = coldInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
+        const charge = inputs.rereads + (price === undefined ? 0 : coldRework(inputs, price));
         if (!(cold > charge) || !(total >= COLD_FLOOR_SHARE * normalLine(ctx))) return undefined;
         const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
         const decision = decide(room, band, true);

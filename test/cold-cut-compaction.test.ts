@@ -15,7 +15,7 @@ const base: Options = {
 	at: 'tool', host: 100, systemTokens: 800, fresh: 2_000, keepRecent: 2_000, complete: 40_000, persist: true,
 	limits: { contextWindow: WINDOW, maxTokens: RESERVE }, reserveTokens: RESERVE, cutAtDefault: true, modelApi: 'openai-completions',
 	// A branch whose server has served each carried prompt from its cache.
-	lean: { kept: 3_000, growth: 0, replies: 9, cached: true },
+	growth: { kept: 3_000, growth: 0, replies: 9, cached: true },
 	compaction: { requestReserve: undefined, cacheSensitiveModels: [MODEL] },
 };
 // A context above the cold floor (half the normal trigger line) and below that line.
@@ -84,13 +84,13 @@ test('a warm start, or a cold part smaller than what the cut keeps, is not cut',
 });
 
 test('on a priced model the cold part must also pay for the rework a cut causes (W); on a free model W is 0', async () => {
-	const lean = { ...base.lean!, output: 4_000 };
+	const growth = { ...base.growth!, output: 4_000 };
 	const priced = (input: number, output: number) => ({ ...base.limits!, cost: { input, output, cacheRead: input / 10, cacheWrite: 0 } }) as never;
-	const free = await cold({ ...big, lean, limits: priced(0, 0) }, measured => ({ total: measured, cache: 0 }));
+	const free = await cold({ ...big, growth, limits: priced(0, 0) }, measured => ({ total: measured, cache: 0 }));
 	expect(free.r.faults, free.r.probe).toEqual([]);
 	expect(free.r.cuts, free.r.probe).toBe(1);
 	// W = 4.3 x (0.1 x 3k + 0 + 5 x 4k), about 87k: more than the cold part of this 80k context.
-	const paid = await cold({ ...big, lean, limits: priced(1, 5) }, measured => ({ total: measured, cache: 0 }));
+	const paid = await cold({ ...big, growth, limits: priced(1, 5) }, measured => ({ total: measured, cache: 0 }));
 	expect(paid.r.faults, paid.r.probe).toEqual([]);
 	expect(paid.armed[1], paid.r.probe).toBe(true);
 	expect(paid.r.cuts, paid.r.probe).toBe(0);
@@ -98,7 +98,7 @@ test('on a priced model the cold part must also pay for the rework a cut causes 
 
 test('guards: a branch the cache does not serve, an explicit cutAt and a host reserve are never armed', async () => {
 	const cases: Options[] = [
-		{ ...base, lean: { kept: 3_000, growth: 0, replies: 9 } },
+		{ ...base, growth: { kept: 3_000, growth: 0, replies: 9 } },
 		{ ...base, cutAtDefault: false, compaction: { requestReserve: undefined, cacheSensitiveModels: [MODEL], cutAt: 1 } },
 		{ ...base, compaction: { cacheSensitiveModels: [MODEL] } },
 	];
@@ -174,7 +174,7 @@ test('the mark alone (timings seen, no progress report) saves the server once at
 });
 
 test.each([true, false])("cold replacement preserves lookup availability when firstCut=%s", async firstCut => {
-    const result = await cold({ ...big, liveTools: true, lean: { ...big.lean!, firstCut } }, total => ({ total, cache: 0 }));
+    const result = await cold({ ...big, liveTools: true, growth: { ...big.growth!, firstCut } }, total => ({ total, cache: 0 }));
     expect(result.r.faults).toEqual([]);
     expect(result.replacements).toHaveLength(1);
     const context = result.replacements[0]!;

@@ -5,6 +5,10 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+### Changed
+
+- Paid models no longer trim early to save money: every model trims at the normal line (or native Pi's line when a session keeps re-reading dropped files). Long sessions on paid models can cost more. `cutAt` still trims earlier for lower cost.
+
 ## [1.19.15]
 
 ### Fixed
