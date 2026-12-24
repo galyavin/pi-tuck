@@ -24,7 +24,7 @@ for (const spec of [terra, localModel]) if (/openrouter/i.test(spec)) throw new 
 
 const jiti = createJiti(import.meta.url, { moduleCache: false });
 const { tuck, tuckObservedDraft } = await jiti.import(join(tuckDir, "src", "tuck.ts")) as any;
-const { chooseCut, planningReserve, bandOf, measurableConversationTokens } = await jiti.import(join(tuckDir, "src", "budget.ts")) as any;
+const { chooseCut, planningReserve, bandOf, projectedConversationTokens } = await jiti.import(join(tuckDir, "src", "budget.ts")) as any;
 const piRoot = join(import.meta.dirname, "..", "..", "node_modules", "@earendil-works", "pi-coding-agent") + "/";
 const { prepareCompaction, compact } = await import(pathToFileURL(join(piRoot, "dist/core/compaction/compaction.js")).href);
 
@@ -55,7 +55,7 @@ async function nativeCut(entries: any[], spec: string, thinking: string) {
 function tuckCut(entries: any[]) {
 	const manager = sessionOf(rec, entries);
 	const ctx = { sessionManager: manager, cwd: rec.cwd, model: { provider: "mac-studio", id: "main", api: "openai-completions", contextWindow: WINDOW, maxTokens: RESERVE } };
-	const measure = (messages: any[]) => measurableConversationTokens(messages, ctx, undefined);
+	const measure = (messages: any[]) => projectedConversationTokens(messages, ctx, undefined);
 	const saved = manager.buildSessionProjection().messages;
 	const before = measure(saved), mandatory = rec.systemTokens;
 	const previousSummary = (saved.find((m: any) => m.role === "compactionSummary") as any)?.summary;
