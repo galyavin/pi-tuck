@@ -155,8 +155,9 @@ test('when the tiered result reaches the trim line, the plain summary is used', 
 	const manager = SessionManager.inMemory(join(tmpdir(), 'tier-fallback-proj'));
 	const ctx = { sessionManager: manager, cwd: join(tmpdir(), 'tier-fallback-proj'), model: { contextWindow: WINDOW, maxTokens: 8192, provider: 'probe', id: 'probe', api: 'openai-completions' } } as never;
 	const real = (m: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(m, ctx as never);
-	// Charge tiered projections enough to reach the trim line (window less the reserve), so the tiered draft must fall back.
-	const measure = (m: Parameters<typeof projectedConversationTokens>[0]) => real(m) + (JSON.stringify(m).includes('Tier1:') ? 90_000 : 0);
+	// Charge tiered projections so the tiered result lands between bandOf(room) and room: at the trim line the automatic trim fires at,
+	// but below the window check. Only the bandOf condition falls back here.
+	const measure = (m: Parameters<typeof projectedConversationTokens>[0]) => real(m) + (JSON.stringify(m).includes('Tier1:') ? 63_500 : 0);
 	let clock = 1_700_000_000_000;
 	const stamp = () => (clock += 1000);
 	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };

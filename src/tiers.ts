@@ -64,28 +64,40 @@ const escapedLength = (text: string) => text.length + (text.match(/\\|[\n\r]/g)?
 function renderTier1(items: Item[], window: number): string {
 	const ceiling = Math.round(20_000 * (window / 250_000));
 	const line = (item: Item, clipTokens: number) => `#${item.id}: ${clipHeadTail(item.text, Math.floor(clipTokens / 2), Math.floor(clipTokens / 2))}`;
-	const size = (lines: string[]) => "Tier1: ".length + escapedLength(TIER1_LABEL) + 2 + lines.reduce((n, x) => n + escapedLength(x), 0) + 2 * Math.max(0, lines.length - 1) + 1;
-	const fits = (lines: string[]) => Math.ceil(size(lines) / CHARS_PER_TOKEN) <= ceiling;
-	let lines = items.map(item => line(item, 500));
-	if (fits(lines)) return lines.join("\n");
+	const overhead = "Tier1: ".length + escapedLength(TIER1_LABEL) + 2 + 1;
+	// Escaped length of a line at a clip, from prefix/suffix escaped-length arrays built once per item: the binary search
+	// probes about nine clips, and rebuilding every line per probe made large sessions cost seconds per trim.
+	const marker = escapedLength("\n…[clipped]…\n");
+	const sizes = items.map(item => {
+		const maxChars = Math.min(item.text.length, 250 * CHARS_PER_TOKEN);
+		const pre = new Array<number>(maxChars + 1), suf = new Array<number>(maxChars + 1);
+		let n = 0; pre[0] = 0;
+		for (let k = 0; k < maxChars; k++) { n += 1 + (/\\|[\n\r]/.test(item.text[k]!) ? 1 : 0); pre[k + 1] = n; }
+		n = 0; suf[0] = 0;
+		for (let k = 0; k < maxChars; k++) { n += 1 + (/\\|[\n\r]/.test(item.text[item.text.length - 1 - k]!) ? 1 : 0); suf[k + 1] = n; }
+		const whole = escapedLength(item.text), head0 = escapedLength(`#${item.id}: `);
+		return (clipTokens: number) => {
+			const chars = Math.floor(clipTokens / 2) * CHARS_PER_TOKEN;
+			if (item.text.length <= 2 * chars) return head0 + whole;
+			return head0 + pre[Math.min(chars, maxChars)]! + marker + suf[Math.min(chars, maxChars)]!;
+		};
+	});
+	const fits = (clipTokens: number) => Math.ceil((overhead + sizes.reduce((n, s) => n + s(clipTokens), 0) + 2 * (items.length - 1)) / CHARS_PER_TOKEN) <= ceiling;
+	if (fits(500)) return items.map(item => line(item, 500)).join("\n");
 	let lo = 20, hi = 500;
-	lines = items.map(item => line(item, lo));
-	if (fits(lines)) {
-		while (hi - lo > 1) {
-			const mid = (lo + hi) >> 1, candidate = items.map(item => line(item, mid));
-			if (fits(candidate)) { lo = mid; lines = candidate; } else hi = mid;
-		}
-		return lines.join("\n");
+	if (fits(lo)) {
+		while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fits(mid)) lo = mid; else hi = mid; }
+		return items.map(item => line(item, lo)).join("\n");
 	}
 	const note = (first: Item, last: Item, count: number) => `(${count} messages between these are omitted: first ${first.id}, last ${last.id}; find them with tuck_search)`;
 	// Reserve the count line, then take the oldest and newest floor-clipped lines that fit.
+	const lines = items.map(item => line(item, lo));
 	const reserve = escapedLength(note(items[0]!, items[items.length - 1]!, items.length)) + 2;
-	let room = ceiling * CHARS_PER_TOKEN - ("Tier1: ".length + escapedLength(TIER1_LABEL) + 2 + 1) - reserve;
+	let room = ceiling * CHARS_PER_TOKEN - overhead - reserve;
 	let a = 0, b = items.length;
 	for (; a < b;) {
 		const fromOldest = a <= items.length - b;
-		const x = lines[fromOldest ? a : b - 1]!;
-		const cost = escapedLength(x) + 2;
+		const cost = sizes[fromOldest ? a : b - 1]!(lo) + 2;
 		if (cost > room) break;
 		room -= cost;
 		if (fromOldest) a++; else b--;

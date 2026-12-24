@@ -5,7 +5,7 @@ import { assertNativeToolRounds, isDiscardedResponse } from "./protocol.js";
 import { inertText, CLOSING_SEPARATOR, parseRecords, serializeTranscript, serializeRecord, splitSummary, TRANSCRIPT_HEADER, type TranscriptRecord } from "./tuck/core/transcript";
 import { hasCopiedHistory } from "./tuck/core/global-indices";
 import { forkClosing, closingSuffix, DEEPEST_SUFFIX, DIALOGUE_SUFFIX, workingFileBlock, WORKING_FILES_HEADER, WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION } from "./tuck/core/format";
-import { carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
+import { bandOf, carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
 import { tierSections } from "./tiers.js";
 import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
@@ -814,8 +814,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     let projection = previewed.messages;
     assertNativeToolRounds(projection);
     let after = requestSummary === undefined ? measure(projection, previewed.typedActions) : input.inertGuidance!(projection, requestSummary);
-    // Tiers are an enhancement, never a reason to refuse a cut the plain summary makes, or to land at or above the trim line (window less the reserve, the same line the automatic trim fires at) and trim again almost at once: fall back to the plain summary then.
-    if (tiers && (after + reserveTokens >= model.contextWindow || after >= before || after >= room)) {
+    // Tiers are an enhancement, never a reason to refuse a cut the plain summary makes, or to land at or above the trim line (bandOf(room), where the automatic trim fires) and trim again almost at once: fall back to the plain summary then.
+    if (tiers && (after + reserveTokens >= model.contextWindow || after >= before || after >= bandOf(room))) {
         const plainPreviewed = preview(plainSummary, boundary);
         const plainAfter = requestSummary === undefined ? measure(plainPreviewed.messages, plainPreviewed.typedActions) : input.inertGuidance!(plainPreviewed.messages, requestSummary);
         if (plainAfter < after) { offer = { ...offer, summary: plainSummary }; previewed = plainPreviewed; projection = plainPreviewed.messages; after = plainAfter; }
