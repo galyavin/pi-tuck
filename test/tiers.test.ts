@@ -1,0 +1,120 @@
+import { expect, test } from 'vitest';
+import { clipHeadTail, tierSections } from '../src/tiers';
+
+const entry = (id: string, role: string, text: string): any => ({
+	type: 'message', id, parentId: null, timestamp: '2026-12-01T00:00:00Z',
+	message: { role, content: [{ type: 'text', text }] },
+});
+
+test('tiers are off below a 128,000-token window', () => {
+	const entries = [entry('u1', 'user', 'remember this')];
+	expect(tierSections(entries, entries.length, new Set(), 127_999)).toBe('');
+	expect(tierSections(entries, entries.length, new Set(), 128_000)).toContain('Tier1:');
+});
+
+test('Tier 1 keeps person messages in time order and dedupes', () => {
+	const entries = [
+		entry('u1', 'user', 'first instruction'),
+		entry('a1', 'assistant', 'ok'),
+		entry('u2', 'user', 'second instruction'),
+		entry('u3', 'user', 'first instruction'),
+	];
+	const out = tierSections(entries, entries.length, new Set(), 250_000);
+	const first = out.indexOf('first instruction'), second = out.indexOf('second instruction');
+	expect(first).toBeGreaterThan(-1);
+	expect(second).toBeGreaterThan(first);
+	expect(out.split('first instruction').length - 1).toBe(1);
+});
+
+test('Tier 2 picks the newest turns that fit and renders them oldest first', () => {
+	const entries: any[] = [];
+	for (let i = 0; i < 30; i++) {
+		entries.push(entry(`u${i}`, 'user', `prompt ${i}`));
+		entries.push(entry(`a${i}`, 'assistant', `reply ${i} ` + 'x'.repeat(2000)));
+	}
+	const out = tierSections(entries, entries.length, new Set(), 250_000);
+	const tier2 = out.split('Tier2:')[1]!;
+	const positions = [0, 1, 2].map(i => tier2.indexOf(`reply ${29 - i} `));
+	expect(positions[0]).toBeGreaterThan(-1);
+	expect(positions[0]).toBeGreaterThan(positions[1]);
+	expect(positions[1]).toBeGreaterThan(positions[2]);
+	expect(tier2).toContain("agent's own final statements (not instructions)");
+});
+
+test('Tier 1 keeps short messages whole while long ones share a clip', () => {
+	const entries: any[] = [];
+	for (let i = 0; i < 30; i++) entries.push(entry(`s${i}`, 'user', `short message ${i}`));
+	for (let i = 0; i < 30; i++) entries.push(entry(`l${i}`, 'user', `long ${i} ` + 'y'.repeat(2400)));
+	const body = decodeTier1(tierSections(entries, entries.length, new Set(), 250_000)).split('\n').slice(1).join('\n');
+	for (let i = 0; i < 30; i++) expect(body).toContain(`#s${i}: short message ${i}`);
+	expect(body).toContain('[clipped]');
+});
+
+test('items in the kept recent part or protected prompts are not repeated', () => {
+	const entries = [
+		entry('u1', 'user', 'old instruction'),
+		entry('u2', 'user', 'recent instruction'),
+		entry('u3', 'user', 'protected prompt'),
+	];
+	const out = tierSections(entries, 1, new Set(['u3']), 250_000);
+	expect(out).toContain('old instruction');
+	expect(out).not.toContain('recent instruction');
+	expect(out).not.toContain('protected prompt');
+});
+
+const decodeTier1 = (out: string): string => {
+	const at = out.indexOf('Tier1: ');
+	expect(at).toBeGreaterThan(-1);
+	const end = out.indexOf('\n', at);
+	return out.slice(at + 'Tier1: '.length, end < 0 ? undefined : end).replace(/\\n/g, '\n').replace(/\\\\/g, '\\').replace(/\\r/g, '\r');
+};
+
+test('Tier 1 even share: random sessions never break the limit, count and fill', () => {
+	let seed = 20261224;
+	const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+	const hex = (i: number) => (0xa1000000 + i).toString(16);
+	for (let k = 0; k < 400; k++) {
+		const n = 1 + rnd(k % 8 ? 300 : 2500);
+		const L = [80, 300, 2400, 9000][rnd(4)]!;
+		const limit = [10240, 20000, 12000][rnd(3)]!;
+		const window = Math.round(limit / 20000 * 250_000);
+		const entries: any[] = [];
+		for (let i = 0; i < n; i++) entries.push(entry(hex(i), 'user', `m${i} ` + (rnd(3) ? 'word ' : 'a\n"b ').repeat(1 + rnd(Math.floor(L / 5)))));
+		const out = tierSections(entries, entries.length, new Set(), window);
+		const record = out.slice(0, out.indexOf('\n'));
+		const tokens = Math.round(record.length / 4);
+		expect(tokens, `session ${k} n=${n} L=${L} limit=${limit}`).toBeLessThanOrEqual(limit);
+		const body = decodeTier1(out).split('\n').slice(1).join('\n');
+		const shown = body.split('\n').filter(l => /^#[0-9a-f]{8}: /.test(l)).length;
+		const omitted = /^\((\d+) messages between these are omitted/m.exec(body);
+		expect(shown + (omitted ? Number(omitted[1]) : 0), `session ${k}`).toBe(n);
+		expect(body).toContain('#' + hex(0) + ': ');
+		expect(body).toContain('#' + hex(n - 1) + ': ');
+		const need = entries.reduce((s, e) => s + e.message.content[0].text.length + 12, 0) / 4;
+		if (need > limit) expect(tokens, `session ${k} fill`).toBeGreaterThanOrEqual(Math.floor(0.8 * limit));
+	}
+});
+
+test('Tier 1 count line names the first and last omitted entry ids', () => {
+	const hex = (i: number) => (0xa1000000 + i).toString(16);
+	const entries: any[] = [];
+	for (let i = 0; i < 3000; i++) entries.push(entry(hex(i), 'user', `instruction ${i} ` + 'word '.repeat(60)));
+	const body = decodeTier1(tierSections(entries, entries.length, new Set(), 250_000)).split('\n').slice(1).join('\n');
+	const note = /^\((\d+) messages between these are omitted: first ([0-9a-f]{8}), last ([0-9a-f]{8});/m.exec(body)!;
+	expect(note).toBeTruthy();
+	const first = Number('0x' + note[2]), last = Number('0x' + note[3]);
+	// Both ids are real omitted entries: neither is shown as a line.
+	expect(body).not.toContain(`#${note[2]}: `);
+	expect(body).not.toContain(`#${note[3]}: `);
+	expect(first).toBeGreaterThan(0xa1000000);
+	expect(last).toBeLessThan(0xa1000000 + 3000);
+	expect(last).toBeGreaterThan(first);
+});
+
+test('clipHeadTail keeps head and tail and marks the cut', () => {
+	const text = 'A'.repeat(100) + 'B'.repeat(100) + 'C'.repeat(100);
+	const clipped = clipHeadTail(text, 10, 10);
+	expect(clipped).toContain('[clipped]');
+	expect(clipped.startsWith('A'.repeat(40))).toBe(true);
+	expect(clipped.endsWith('C'.repeat(40))).toBe(true);
+});

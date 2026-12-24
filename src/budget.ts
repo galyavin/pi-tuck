@@ -21,8 +21,10 @@ export const TRIGGER_MARGIN_FRACTION = 0.02;
 export const validCutAt = (value: unknown): value is number => typeof value === "number" && value > 0 && value <= 1;
 /** Trigger at the room for native parity of post-cut headroom. */
 export const DEFAULT_CUT_AT = 1;
-/** Preferred native carry, in the planner's estimate, bounded by the keep-recent offer and the existing tail limit. */
-export const carriedTailTokens = (offeredTokens: number): number => Math.min(offeredTokens, MAX_TAIL_TOKENS / 2);
+/** Extra raw tail at large windows, scaled like the CORE tiers; off below a 128,000-token window. The summary keeps its own allowance (see tuck.ts), so this grows the carry instead of shrinking the summary. */
+export const tailExtraTokens = (window: number): number => window >= 128_000 ? Math.round(6_000 * window / 250_000) : 0;
+/** Preferred native carry, in the planner's estimate, bounded by the keep-recent offer and the existing tail limit plus the extra. */
+export const carriedTailTokens = (offeredTokens: number, window = 0): number => Math.min(offeredTokens, MAX_TAIL_TOKENS / 2 + tailExtraTokens(window));
 /** The one owner of the band: the trigger and preferred planning limit, capped by the margin. */
 export const bandOf = (room: number, cutAt = DEFAULT_CUT_AT): number => {
 	const positive = Math.max(0, room);

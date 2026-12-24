@@ -111,6 +111,7 @@ export function carried(manager: SessionManager): number {
 export const PROBE_CUTOFF_TOKENS = 35_000;
 
 export function scheduleFor(rec: Recording, option: (name: string, fallback: string) => string): number[] {
+	if (process.env.FIXED_POSITIONS) return JSON.parse(process.env.FIXED_POSITIONS);
 	const room = WINDOW - RESERVE, band = room - Math.ceil(room * 0.02);
 	return schedule(rec, Number(option("--first-cut", String(band - rec.systemTokens))), Number(option("--delta", String(DELTA))));
 }

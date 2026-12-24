@@ -6,6 +6,7 @@ import { inertText, CLOSING_SEPARATOR, parseRecords, serializeTranscript, serial
 import { hasCopiedHistory } from "./tuck/core/global-indices";
 import { forkClosing, closingSuffix, DEEPEST_SUFFIX, DIALOGUE_SUFFIX, workingFileBlock, WORKING_FILES_HEADER, WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION } from "./tuck/core/format";
 import { carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
+import { tierSections } from "./tiers.js";
 import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
 import { MAX_ACTION_LINES, MAX_LEDGER_LINES, MAX_UNIQUE_ACTION_LINES, actionItems, actionRecords, ledgerItems, ledgerRecords } from "./ledger.js";
@@ -272,18 +273,25 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     }
     for (let at = branch.length - 1; at >= 0; at--) native[at] += native[at + 1]!;
     const nativeAt = (boundary: number) => boundary === entries.length ? 0 : native[rawPositions.get(entries[boundary]!.id)!]!;
-    const originalBoundary = preferredBoundary, tailTokens = carriedTailTokens(nativeAt(preferredBoundary));
+    const originalBoundary = preferredBoundary, tailTokens = carriedTailTokens(nativeAt(preferredBoundary), model.contextWindow);
     // Move only the older end, to the newest whole protocol-safe entries
     // within the shared tail size. Required current/fresh native sources
     // stay whole even when their floor exceeds that preferred amount.
-    while (preferredBoundary < floorBoundary && nativeAt(preferredBoundary) > tailTokens) {
-        preferredBoundary++;
-        while (preferredBoundary < floorBoundary) {
-            const entry = entries[preferredBoundary]!;
-            if ((entry.type === "message" && entry.message.role !== "toolResult") || entry.type === "custom_message" || entry.type === "branch_summary") break;
-            preferredBoundary++;
+    const moveToTail = (start: number, cap: number) => {
+        let boundary = start;
+        while (boundary < floorBoundary && nativeAt(boundary) > cap) {
+            boundary++;
+            while (boundary < floorBoundary) {
+                const entry = entries[boundary]!;
+                if ((entry.type === "message" && entry.message.role !== "toolResult") || entry.type === "custom_message" || entry.type === "branch_summary") break;
+                boundary++;
+            }
         }
-    }
+        return boundary;
+    };
+    preferredBoundary = moveToTail(preferredBoundary, tailTokens);
+    // The summary keeps the allowance of the pre-extra tail: the extra tail grows the carry, it does not shrink the summary.
+    const summaryBoundary = moveToTail(originalBoundary, Math.min(nativeAt(originalBoundary), MAX_TAIL_TOKENS / 2));
     const envelope = convertToLlm([{ role: "compactionSummary", summary: "", tokensBefore: 0, timestamp: 0 }]);
     const wrapperCharacters = envelope.reduce((n, message) => n + textOf(message.content).length, 0);
     const summaryTokens = (characters: number) => Math.ceil((characters + wrapperCharacters) / 4);
@@ -449,8 +457,9 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     let { boundary, high: protectedView } = selected;
     const sourceRows = rows.filter(row => row.position < boundary);
     const lists = listsAt(boundary);
-    // Inverse of price: the largest character count whose price (including renderDelta) still fits the target.
-    const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at) - renderDelta) * 4) - wrapperCharacters;
+    // Inverse of price: the largest character count whose price (including renderDelta) still fits the target. The summary is priced
+    // against the pre-extra tail, so the extra tail grows the carry without shrinking the summary.
+    const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(Math.max(at, summaryBoundary)) - renderDelta) * 4) - wrapperCharacters;
     const maxSummaryCharacters = maxSummaryCharactersAt(boundary);
     // The working set ranks above every other summary item and is paid for from the summary, never from the native tail: up to
     // WORKING_SET_SHARE of what the summary may spend beyond its protected prompts. Whole files only; one that does not fit is skipped.
@@ -506,7 +515,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const maxBriefChars = Math.max(0, summaryRoom - ordersCost);
     if (boundary === preferredBoundary && (preferredBoundary > originalBoundary || budgetCut) && boundary < entries.length) {
         const crossing = entries.slice(0, boundary).findLastIndex(entry => !(entry.type === "message" && entry.message.role === "toolResult"));
-        const tail = crossing < 0 ? 0 : carriedTailTokens(Math.max(nativeAt(originalBoundary), nativeAt(crossing))) - nativeAt(boundary);
+        const tail = crossing < 0 ? 0 : carriedTailTokens(Math.max(nativeAt(originalBoundary), nativeAt(crossing)), model.contextWindow) - nativeAt(boundary);
         // Like the working set, at most WORKING_SET_SHARE of what the summary may spend beyond its protected rows: the dialogue keeps the rest.
         const size = Math.min(tail, Math.floor(WORKING_SET_SHARE * maxBriefChars / 4));
         if (size > 0) crossingRound = crossingRoundRecord(entries, boundary, indices, resolvable, size, copied, !!input.inertGuidance);
@@ -801,6 +810,13 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     if (input.inertGuidance) {
         const inertLedger = ledger.length ? [...actionRecords(lists.actions, listedKeep, outputs, false), ...ledgerRecords(lists.files, listedKeep, definitions, false)] : [];
         requestSummary = inertSummary([...offer.dialogue, ...inertLedger, ...keptResults, ...offer.thoughts], carried);
+    }
+    {
+        const tiers = tierSections(entries, boundary, new Set([current?.id, steerNotice?.id].filter((id): id is string => id !== undefined)), ctx.model?.contextWindow ?? 0);
+        if (tiers) {
+            const nl = offer.summary.indexOf(String.fromCharCode(10));
+            offer = { ...offer, summary: nl === -1 ? offer.summary + tiers : offer.summary.slice(0, nl + 1) + tiers + offer.summary.slice(nl + 1) };
+        }
     }
     const previewed = preview(offer.summary, boundary);
     const projection = previewed.messages;
