@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { harness } from './budget-fixture';
 import { requestBytes } from './request-bytes';
 import { ServerCapacity } from '../src/server-capacity';
+import { normalizeTierIds } from './normalize-ids';
 
 // llama.cpp's refusal as real Pi's openai-completions stream exposes it (captured from llama-server on bee, 2026-12-12, 2,048-token context).
 const LLAMA_REFUSAL = '400 {"error":{"code":400,"message":"request (18919 tokens) exceeds the available context size (2048 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":18919,"n_ctx":2048}}';
@@ -28,8 +29,7 @@ const run = async (window: number, capacity?: ServerCapacity, extra: Extra = {})
   modelApi: 'openai-completions', onWire: ctx => requests.push(structuredClone(ctx)), compaction: { capacity }, ...extra });
  try {
   await h.run();
-  // Tier lines quote fresh entry ids; normalize them so two runs of the same input compare byte-identical.
-  const normalized = (text: string) => text.replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)');
+  const normalized = normalizeTierIds;
   return { requests: requests.map(r => normalized(requestBytes(r, h.dir))), cuts: h.compactions().length, faults: [...h.faults], notices: [...h.notices] };
  } finally { await h.cleanup(); }
 };

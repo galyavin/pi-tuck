@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
+import { normalizeTierIds } from './normalize-ids';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { projectedConversationTokens } from '../src/budget';
@@ -288,7 +289,7 @@ test('without a qualifying search the summary including kept reads matches the C
 	const summary = draftOf(s).compaction.summary;
 	expect(keptOf(summary).map(r => r.title)).toEqual(['Kept-read']);
 	// Tier lines quote fresh entry ids; normalize them before pinning the bytes.
-	expect(createHash('sha256').update(summary.replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)')).digest('hex')).toBe('3bb2fc47dee4bd3a224bdef7e0b5d8789da434d41695a249ec2407e437b0c3da');
+	expect(createHash('sha256').update(normalizeTierIds(summary)).digest('hex')).toBe('3bb2fc47dee4bd3a224bdef7e0b5d8789da434d41695a249ec2407e437b0c3da');
 });
 
 

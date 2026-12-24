@@ -100,7 +100,7 @@ function renderTier2(items: Item[], window: number): string {
 	let used = 0;
 	for (let k = items.length - 1; k >= 0; k--) {
 		const clipped = clipHeadTail(items[k]!.text, 150, 150);
-		const cost = estTokens(clipped);
+		const cost = estTokens(`#${items[k]!.id}: ${clipped}\n`); // the rendered line, label and separator included
 		if (used + cost > cap && picked.length > 0) break;
 		picked.unshift({ id: items[k]!.id, text: clipped });
 		used += cost;

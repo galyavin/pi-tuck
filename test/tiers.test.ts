@@ -95,6 +95,31 @@ test('Tier 1 even share: random sessions never break the limit, count and fill',
 	}
 });
 
+test('Tier 1 and Tier 2 together never exceed their ceilings plus labels', () => {
+	let seed = 987654321;
+	const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+	const hex = (i: number) => (0xa1000000 + i).toString(16);
+	for (const window of [128_000, 250_000, 1_000_000]) {
+		for (let k = 0; k < 60; k++) {
+			const n = 1 + rnd(1200);
+			const L = [80, 300, 2400, 9000][rnd(4)]!;
+			const entries: any[] = [];
+			for (let i = 0; i < n; i++) {
+				entries.push(entry(hex(i * 2), 'user', `m${i} ` + 'word '.repeat(1 + rnd(Math.floor(L / 5)))));
+				entries.push(entry(hex(i * 2 + 1), 'assistant', `a${i} ` + 'word '.repeat(1 + rnd(Math.floor(L / 5)))));
+			}
+			const out = tierSections(entries, entries.length, new Set(), window);
+			const recordTokens = (title: string) => {
+				const line = out.split('\n').find(l => l.startsWith(title + ': '));
+				return line ? Math.ceil(line.length / 4) : 0;
+			};
+			const t1 = Math.round(20_000 * window / 250_000), t2 = Math.round(12_000 * window / 250_000);
+			expect(recordTokens('Tier1'), `window ${window} k ${k}`).toBeLessThanOrEqual(t1 + 8);
+			expect(recordTokens('Tier2'), `window ${window} k ${k}`).toBeLessThanOrEqual(t2 + 8);
+		}
+	}
+});
+
 test('Tier 1 count line names the first and last omitted entry ids', () => {
 	const hex = (i: number) => (0xa1000000 + i).toString(16);
 	const entries: any[] = [];

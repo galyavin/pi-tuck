@@ -28,6 +28,7 @@
  * STRESS_SETUP="a piece of a cell name" runs only the cells that carry a setup size — the sampled ones and the named grid — which is the part that
  * answers whether setup size and thrash are the real bottleneck; the rest of the grid is skipped, so one command finishes inside a minute or two.
  */
+import { normalizeTierIds } from '../normalize-ids';
 import { mulberry32 } from '../random-sessions';
 import { expect } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -536,9 +537,7 @@ async function drive(h: Harness, body: string, ms: number): Promise<'ended' | 'h
 }
 
 /** What a run is compared on: a summary quotes entry ids and stamps, and those are fresh every run and say nothing about what pi-tuck decided. */
-const stripTimes = (s: string) => s.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').replace(/\b01[0-9A-HJKMNP-TV-Z]{24}\b/g, 'ID').replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, 'ID')
- // Summaries are escaped single lines, so tier ids are matched anywhere, not at line starts.
- .replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)').replace(/first [0-9a-f]{6,10}, last [0-9a-f]{6,10}/g, 'first ID, last ID');
+const stripTimes = (s: string) => normalizeTierIds(s.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').replace(/\b01[0-9A-HJKMNP-TV-Z]{24}\b/g, 'ID').replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, 'ID'));
 
 /** Run one cell: six prompts of mixed size with tool rounds of mixed result size, and every rule applied as it goes. */
 export async function runCell(cell: Cell, hooks?: GridHooks): Promise<Run> {

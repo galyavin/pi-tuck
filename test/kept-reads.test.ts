@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { win32 } from 'node:path';
 import { expect, test } from 'vitest';
+import { normalizeTierIds } from './normalize-ids';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { convertToLlm, SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { projectedConversationTokens } from '../src/budget';
@@ -336,7 +337,7 @@ test('without read candidates the summary is byte-identical to the CORE fixture'
 	const summary = draftOf(s).compaction.summary;
 	expect(keptOf(summary)).toEqual([]);
 	// Tier lines quote fresh entry ids; normalize them before pinning the bytes.
-	expect(createHash('sha256').update(summary.replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)')).digest('hex')).toBe('4fe7dc88a65d80e31a8319aded9ca309fd5082b572e92743483c31321519d454');
+	expect(createHash('sha256').update(normalizeTierIds(summary)).digest('hex')).toBe('4fe7dc88a65d80e31a8319aded9ca309fd5082b572e92743483c31321519d454');
 });
 
 test('native omission of a kept result removes its own record and preserves the other kept read', () => {

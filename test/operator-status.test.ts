@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { normalizeTierIds } from './normalize-ids';
 import { readFileSync } from 'node:fs';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { installCompaction } from '../src/compaction';
@@ -70,7 +71,7 @@ test('/compact with text cuts as plain /compact does and says the text was not u
  expect(steered.faults).toEqual([]);
  expect(steered.summaries).toHaveLength(1);
  // Tier lines quote fresh entry ids; normalize them before comparing the two runs.
- const normalized = (s: string) => s.replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)');
+ const normalized = normalizeTierIds;
  expect(steered.summaries.map(normalized)).toEqual(plain.summaries.map(normalized));
  expect(steered.notices.filter(n => n.includes('/compact ignores the text after it'))).toHaveLength(1);
  expect(plain.notices.filter(n => n.includes('/compact ignores'))).toEqual([]);

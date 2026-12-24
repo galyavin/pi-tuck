@@ -814,8 +814,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     let projection = previewed.messages;
     assertNativeToolRounds(projection);
     let after = requestSummary === undefined ? measure(projection, previewed.typedActions) : input.inertGuidance!(projection, requestSummary);
-    // Tiers are an enhancement, never a reason to refuse a cut the plain summary makes: fall back to the plain summary when the tiered one does not reduce.
-    if (tiers && (after + reserveTokens >= model.contextWindow || after >= before)) {
+    // Tiers are an enhancement, never a reason to refuse a cut the plain summary makes, or to land at or above the trim line and trim again almost at once: fall back to the plain summary then.
+    if (tiers && (after + reserveTokens >= model.contextWindow || after >= before || after >= target)) {
         const plainPreviewed = preview(plainSummary, boundary);
         const plainAfter = requestSummary === undefined ? measure(plainPreviewed.messages, plainPreviewed.typedActions) : input.inertGuidance!(plainPreviewed.messages, requestSummary);
         if (plainAfter < after) { offer = { ...offer, summary: plainSummary }; previewed = plainPreviewed; projection = plainPreviewed.messages; after = plainAfter; }

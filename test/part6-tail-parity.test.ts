@@ -33,17 +33,16 @@ function assertPinned(input: Parameters<typeof tuckObservedDraft>[1], ctx: Exten
   expect(Boolean(actual.draft.compaction), label).toBe(Boolean(expected.draft.compaction));
   if (!expected.draft.compaction || !actual.draft.compaction) return;
   expect(expected.compiledIds, label).toBeDefined();
+  // A prefix-stable summary compiles only the sources since the previous cut: the pinned boundary is the last compiled source.
+  expect(actual.compiledIds?.at(-1), `${label}: pinned boundary`).toEqual(expected.compiledIds!.at(-1));
   const branch = ctx.sessionManager.getBranch();
   const positions = new Map(branch.map((entry, at) => [entry.id, at]));
   const pinned = (positions.get(expected.compiledIds!.at(-1)!) ?? -1) + 1;
-  // A prefix-stable summary compiles only the sources since the previous cut: the pinned boundary is the last compiled source.
-  // The extra tail at large windows may stop compilation earlier, never later than the pinned boundary.
-  expect((positions.get(actual.compiledIds?.at(-1) ?? '') ?? -1) + 1, `${label}: pinned boundary`).toBeLessThanOrEqual(pinned);
   const from = (id: string) => id ? positions.get(id)! : branch.length;
   const expectedFrom = from(expected.draft.compaction.firstKeptEntryId), actualFrom = from(actual.draft.compaction.firstKeptEntryId);
   expect(expectedFrom, label).toBeLessThanOrEqual(pinned);
   expect(actualFrom, `${label}: no pinned source displaced`).toBeLessThanOrEqual(pinned);
-  // The first-kept boundary may move either way now: the extra tail keeps more raw, the tiers spend summary room. The pinned checks above are the safety invariant.
+  expect(actualFrom, `${label}: only older extension may shrink`).toBeGreaterThanOrEqual(expectedFrom);
   const indices = tuck.buildGlobalIndexById(ctx.sessionManager.getEntries());
   const nativeIndices = new Set(branch.slice(actualFrom).map(entry => indices.get(entry.id)));
   for (const record of parseRecords(splitSummary(actual.draft.compaction.summary)!.body)) if (record.kind === 'section' && record.title === 'Thinking')
