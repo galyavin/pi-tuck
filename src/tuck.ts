@@ -450,7 +450,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     let { boundary, high: protectedView } = selected;
     const sourceRows = rows.filter(row => row.position < boundary);
     const lists = listsAt(boundary);
-    // Tiers ride inside the summary, so their bytes are reserved here: the fill prices the summary with them already in it.
+    // The tier sections are added on top of the filled summary below; the fill does not price them. The fallback after the draft guards the trim line.
     const tiers = tierSections(entries, boundary, new Set([current?.id, steerNotice?.id].filter((id): id is string => id !== undefined)), ctx.model?.contextWindow ?? 0);
     // Inverse of price: the largest character count whose price (including renderDelta) still fits the target.
     const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at) - renderDelta) * 4) - wrapperCharacters;

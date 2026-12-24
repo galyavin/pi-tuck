@@ -3,3 +3,4 @@ dist/
 .cache/
 *.tgz
 test/stress/failures.json
+__pycache__/
