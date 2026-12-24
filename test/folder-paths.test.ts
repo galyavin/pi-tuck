@@ -13,6 +13,13 @@ test('Pi supplies the agent folder from homedir and joined components', async ()
   expect(new IncidentRecorder().directory).toBe(resolve(join(homedir(), '.local', 'state', 'pi-tuck-incidents')));
 });
 
+test('incident logs follow XDG_STATE_HOME when set, default unchanged otherwise', () => {
+  vi.stubEnv('XDG_STATE_HOME', '/xdg/state');
+  expect(new IncidentRecorder().directory).toBe(resolve('/xdg/state/pi-tuck-incidents'));
+  vi.stubEnv('XDG_STATE_HOME', '');
+  expect(new IncidentRecorder().directory).toBe(resolve(join(homedir(), '.local', 'state', 'pi-tuck-incidents')));
+});
+
 test('Pi uses the configured agent folder', () => {
   const directory = mkdtempSync(join(tmpdir(), 'pi-folders-'));
   vi.stubEnv('PI_CODING_AGENT_DIR', directory);

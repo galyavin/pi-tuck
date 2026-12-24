@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { notify } from "./notify.js";
@@ -120,8 +120,9 @@ export function cleanupLegacyFiles(ctx: ExtensionContext): Promise<void> {
             catch (error) { if (!missing(error) && !["ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) failure ??= error; }
         } catch (error) { failure ??= error; }
         finally {
-            if (started) try {
-                await mkdir(agent, { recursive: true });
+            // Never create a folder: the marker goes only into an agent folder that already exists.
+            // Creating ~/.pi/agent here would write into home on machines that never had it (XDG setups).
+            if (started && await realDirectory(agent)) try {
                 await writeFile(marker, "", { flag: "wx" });
             } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") failure ??= error; }
             if (removed.length || removedRoot) notify(ctx, `pi-tuck removed its old semantic search files from ${root}${sized ? ` (about ${Math.round(freed / 1024)} MB freed)` : ""}.${removed.length ? ` Removed: ${removed.join(", ")}.` : ""}`, "info");

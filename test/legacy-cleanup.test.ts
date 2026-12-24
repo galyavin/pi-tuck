@@ -154,7 +154,7 @@ test('a different agent folder cannot redirect cleanup or its wx marker', async 
 test('no agent folder is needed when nothing remains to clean', async () => {
     rmSync(join(home, '.pi'), { recursive: true });
     await clean();
-    expect(readFileSync(marker, 'utf8')).toBe('');
+    expect(existsSync(join(home, '.pi'))).toBe(false);
     expect(notices).toEqual([]);
 });
 
@@ -414,4 +414,19 @@ test('an inaccessible root and closed stderr cannot throw into the session', asy
     await expect(clean()).resolves.toBeUndefined();
     expect(stderr).toHaveBeenCalledTimes(1);
     expect(notices).toEqual([]);
+});
+
+test('a home without .pi and a custom PI_CODING_AGENT_DIR creates nothing', async () => {
+    // Issue #5: with an XDG-style agent folder, startup must not create ~/.pi/agent or its marker.
+    const fresh = mkdtempSync(join(tmpdir(), 'pi-tuck-xdg-'));
+    vi.stubEnv('HOME', fresh);
+    vi.stubEnv('USERPROFILE', fresh);
+    vi.stubEnv('PI_CODING_AGENT_DIR', join(fresh, 'xdg', 'pi'));
+    try {
+        await cleanupLegacyFiles(ctx);
+        expect(existsSync(join(fresh, '.pi'))).toBe(false);
+        expect(existsSync(join(fresh, 'xdg'))).toBe(false);
+    } finally {
+        rmSync(fresh, { recursive: true, force: true });
+    }
 });

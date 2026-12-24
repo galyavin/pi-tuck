@@ -71,7 +71,7 @@ export class IncidentRecorder {
  constructor(options: RecorderOptions = {}) {
   const bound = (value: number | undefined, fallback: number, max: number) => Number.isSafeInteger(value) && value! > 0 ? Math.min(value!,max) : fallback;
   this.options = { ...options, maxContentCharacters: bound(options.maxContentCharacters,200000,1500000), maxQueueCharacters: bound(options.maxQueueCharacters,500000,3000000), maxFileBytes: bound(options.maxFileBytes,2000000,10000000), maxFiles: bound(options.maxFiles,4,8), durationMs: bound(options.durationMs,120000,600000) };
-  this.directory = resolve(options.directory ?? join(homedir(), '.local', 'state', 'pi-tuck-incidents')); }
+  this.directory = resolve(options.directory ?? join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'pi-tuck-incidents')); }
  get waitingForCut() { return this.enabled && this.nextCut && !this.sawCut; }
  get enabled() { return this.state === 'recording'; }
  status() { return { state: this.state, incidentId: this.id || null, queuedCharacters: this.queued, recordedCharacters: this.total, path: this.path || null, captureCalls: this.captureCalls, inlineMilliseconds: this.inlineMs, inlineHookMilliseconds: this.hookMs }; }
