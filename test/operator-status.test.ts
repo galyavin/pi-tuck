@@ -69,7 +69,9 @@ test('/compact with text cuts as plain /compact does and says the text was not u
  expect(steered.outcome, JSON.stringify(steered)).toBe('compacted');
  expect(steered.faults).toEqual([]);
  expect(steered.summaries).toHaveLength(1);
- expect(steered.summaries).toEqual(plain.summaries);
+ // Tier lines quote fresh entry ids; normalize them before comparing the two runs.
+ const normalized = (s: string) => s.replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)');
+ expect(steered.summaries.map(normalized)).toEqual(plain.summaries.map(normalized));
  expect(steered.notices.filter(n => n.includes('/compact ignores the text after it'))).toHaveLength(1);
  expect(plain.notices.filter(n => n.includes('/compact ignores'))).toEqual([]);
 });

@@ -29,7 +29,9 @@ test('counters follow every dialogue record', () => {
 
 test('a shrinking summary keeps its carried prompts as the shared prefix', () => {
  const cuts = run('prose', { window: 128000, reserve: 16384, turns: 400, stopAfterCuts: 6 });
- const prefixes = cuts.slice(1).map((cut, k) => shared(cuts[k]!.summary!, cut.summary!));
+ // Tier sections are recomputed each cut (fresh newest turns); the shared prefix is measured over the dialogue body.
+ const dialogueBody = (summary: string) => splitSummary(summary)!.body.split('\n').filter(line => !line.startsWith('Tier1:') && !line.startsWith('Tier2:')).join('\n');
+ const prefixes = cuts.slice(1).map((cut, k) => shared(dialogueBody(cuts[k]!.summary!), dialogueBody(cut.summary!)));
  // 1.8.0 re-ranked the whole history at every cut and shared 337 characters (the header and first prompt) at cuts 2, 5 and 6.
  expect(prefixes.filter(n => n > 10_000).length).toBeGreaterThanOrEqual(3);
  expect(prefixes.reduce((a, b) => a + b, 0)).toBeGreaterThan(70_000);

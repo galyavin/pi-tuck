@@ -71,8 +71,10 @@ export function run(shape: Shape, { window, reserve, turns, stopAfterCuts = 0, s
 		if (!draft.compaction) { rows.push({ turn, entries, before, ms, unavailable: draft.unavailable }); break; }
 		manager.appendCompaction(draft.compaction.summary, draft.compaction.firstKeptEntryId, before, draft.compaction.details, true);
 		const kept = manager.getBranch().findIndex(entry => entry.id === draft.compaction!.firstKeptEntryId);
+		// Tier lines quote fresh entry ids; normalize them so the golden hash is stable across runs.
+		const normalized = draft.compaction.summary.replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)');
 		rows.push({ turn, entries, before, mode: draft.mode, summaryChars: draft.compaction.summary.length, summary: draft.compaction.summary, ms,
-			sha256: createHash('sha256').update(`${kept}\n${draft.compaction.summary}`).digest('hex') });
+			sha256: createHash('sha256').update(`${kept}\n${normalized}`).digest('hex') });
 		if (draft.mode === 'shrunk') shrunk++;
 		if (stopAfterCuts && rows.length >= stopAfterCuts) break;
 		if (stopAfterShrunk && shrunk >= stopAfterShrunk) break;

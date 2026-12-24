@@ -28,7 +28,9 @@ const run = async (window: number, capacity?: ServerCapacity, extra: Extra = {})
   modelApi: 'openai-completions', onWire: ctx => requests.push(structuredClone(ctx)), compaction: { capacity }, ...extra });
  try {
   await h.run();
-  return { requests: requests.map(r => requestBytes(r, h.dir)), cuts: h.compactions().length, faults: [...h.faults], notices: [...h.notices] };
+  // Tier lines quote fresh entry ids; normalize them so two runs of the same input compare byte-identical.
+  const normalized = (text: string) => text.replace(/#[0-9a-f]{6,10}:/g, '#ID:').replace(/\(source [0-9a-f]{6,10}\)/g, '(source ID)');
+  return { requests: requests.map(r => normalized(requestBytes(r, h.dir))), cuts: h.compactions().length, faults: [...h.faults], notices: [...h.notices] };
  } finally { await h.cleanup(); }
 };
 

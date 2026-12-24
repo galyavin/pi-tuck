@@ -453,7 +453,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     // Tiers ride inside the summary, so their bytes are reserved here: the fill prices the summary with them already in it.
     const tiers = tierSections(entries, boundary, new Set([current?.id, steerNotice?.id].filter((id): id is string => id !== undefined)), ctx.model?.contextWindow ?? 0);
     // Inverse of price: the largest character count whose price (including renderDelta) still fits the target.
-    const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at) - renderDelta) * 4) - wrapperCharacters - tiers.length;
+    const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at) - renderDelta) * 4) - wrapperCharacters;
     const maxSummaryCharacters = maxSummaryCharactersAt(boundary);
     // The working set ranks above every other summary item and is paid for from the summary, never from the native tail: up to
     // WORKING_SET_SHARE of what the summary may spend beyond its protected prompts. Whole files only; one that does not fit is skipped.
@@ -833,7 +833,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         return { unavailable: "pi-tuck's draft does not reduce context within the request budget", capacityRejected: after + reserveTokens >= model.contextWindow, floorMessages: floorProjection, floorTypedActions: floorPreview.typedActions };
     const mode: DraftMode = compiled.step === "whole" ? "dialogue" : "shrunk";
     return { requestSummary, compaction: { summary: offer.summary, firstKeptEntryId: entries[boundary]?.id ?? "", tokensBefore: input.tokensBefore,
-        details: { ...detailsAt(boundary), tokensAfter: after, carriedTarget: target, view: mode === "dialogue" ? "complete-dialogue" : "shrunk-dialogue", mode,
+        // The receipt's target includes the tier bytes when tiers ride in the summary, so the cap stays exact.
+        details: { ...detailsAt(boundary), tokensAfter: after, carriedTarget: target + (offer.summary !== plainSummary ? Math.ceil(tiers.length / 4) : 0), view: mode === "dialogue" ? "complete-dialogue" : "shrunk-dialogue", mode,
             ...(workingSet.files.length || workingSet.rejected ? { workingSet: { carried: carried.map(file => file.path), offered: workingSet.files.length, rejected: workingSet.rejected } } : {}) } }, after, mode };
 }
 

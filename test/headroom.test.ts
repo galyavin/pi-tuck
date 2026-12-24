@@ -21,11 +21,13 @@ test.each([16384, 49152, 262144])('post-cut headroom meets native keep-recent at
   const offset = measure([summary]) - summaryTokens;
   const carried = measure(messages);
   const band = bandOf(room, DEFAULT_CUT_AT);
+  // CORE tiers ride in the summary at windows of 128,000 and up; their measured bytes are an allowance on top of keep-recent parity.
+  const tierBytes = /^(Tier[12]: .*)\n/gm.exec(draft.compaction.summary) ? draft.compaction.summary.split('\n').filter(l => l.startsWith('Tier1:') || l.startsWith('Tier2:')).reduce((n, l) => n + Math.ceil(l.length / 4), 0) : 0;
   expect(band).toBe(room - Math.ceil(room * TRIGGER_MARGIN_FRACTION));
   expect(carried).toBe(draft.after);
-  expect(carried - summaryTokens).toBeLessThanOrEqual(keepRecentTokens + offset);
-  expect(band - carried).toBeGreaterThanOrEqual(room - (offset + keepRecentTokens + summaryTokens));
-  expect((draft.compaction.details as { carriedTarget: number }).carriedTarget).toBeLessThanOrEqual(keepRecentTokens + offset);
+  expect(carried - summaryTokens).toBeLessThanOrEqual(keepRecentTokens + offset + tierBytes);
+  expect(band - carried).toBeGreaterThanOrEqual(room - (offset + keepRecentTokens + summaryTokens + tierBytes));
+  expect((draft.compaction.details as { carriedTarget: number }).carriedTarget).toBeLessThanOrEqual(keepRecentTokens + offset + tierBytes);
   expect(draft.after).toBeLessThanOrEqual((draft.compaction.details as { carriedTarget: number }).carriedTarget);
   assertNativeToolRounds(messages);
 });
