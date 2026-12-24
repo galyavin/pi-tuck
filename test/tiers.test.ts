@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { clipHeadTail, tierSections } from '../src/tiers';
+import { projectedConversationTokens } from '../src/budget';
+import { tuck, tuckObservedDraft } from '../src/tuck';
+import { run as runSynthetic } from './synthetic-sessions';
 
 const entry = (id: string, role: string, text: string): any => ({
 	type: 'message', id, parentId: null, timestamp: '2026-12-01T00:00:00Z',
@@ -134,6 +140,35 @@ test('Tier 1 count line names the first and last omitted entry ids', () => {
 	expect(first).toBeGreaterThan(0xa1000000);
 	expect(last).toBeLessThan(0xa1000000 + 3000);
 	expect(last).toBeGreaterThan(first);
+});
+
+test('a long session at 250,000 keeps Tier1 and Tier2 after the trim', () => {
+	const rows = runSynthetic('prose', { window: 250_000, reserve: 16_384, turns: 130, stopAfterCuts: 2 });
+	const cut = rows.find(r => r.summary);
+	expect(cut, 'a cut happened').toBeTruthy();
+	expect(cut!.summary).toContain('Tier1:');
+	expect(cut!.summary).toContain('Tier2:');
+}, 300_000);
+
+test('when the tiered result reaches the trim line, the plain summary is used', () => {
+	const WINDOW = 128_000, RESERVE = 16_384;
+	const manager = SessionManager.inMemory(join(tmpdir(), 'tier-fallback-proj'));
+	const ctx = { sessionManager: manager, cwd: join(tmpdir(), 'tier-fallback-proj'), model: { contextWindow: WINDOW, maxTokens: 8192, provider: 'probe', id: 'probe', api: 'openai-completions' } } as never;
+	const real = (m: Parameters<typeof projectedConversationTokens>[0]) => projectedConversationTokens(m, ctx as never);
+	// Charge tiered projections enough to reach the trim line (window less the reserve), so the tiered draft must fall back.
+	const measure = (m: Parameters<typeof projectedConversationTokens>[0]) => real(m) + (JSON.stringify(m).includes('Tier1:') ? 90_000 : 0);
+	let clock = 1_700_000_000_000;
+	const stamp = () => (clock += 1000);
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	for (let i = 0; i < 300; i++) {
+		manager.appendMessage({ role: 'user', content: `Instruction ${i}: ` + 'word '.repeat(400), timestamp: stamp() });
+		manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: `Reply ${i}. ` + 'word '.repeat(400) }], api: 'openai-completions', provider: 'probe', model: 'probe', usage, stopReason: 'stop', timestamp: stamp() });
+	}
+	const before = real(manager.buildSessionProjection().messages);
+	const draft = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: before }, ctx as never, RESERVE, measure as never, {}, false);
+	expect(draft.compaction, draft.unavailable).toBeTruthy();
+	expect(draft.compaction!.summary).not.toContain('Tier1:');
+	expect(draft.compaction!.summary).not.toContain('Tier2:');
 });
 
 test('clipHeadTail keeps head and tail and marks the cut', () => {
