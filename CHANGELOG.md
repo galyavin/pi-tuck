@@ -9,16 +9,15 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ### Fixed
 
-- Whole file reads are kept in the summary behind the sensitive-path check only; harmless files that merely mention secrets in prose are no longer dropped.
-
+- Trims now keep to their planned size instead of running a little over.
+- Content from known secret files and recognised credentials stays out of file and action summaries.
+- Action entries carry more facts about what was done, with memory kept bounded on large histories.
 
 ## [1.19.13]
 
 ### Fixed
 
-- Summary fill allowance now inverts `price` exactly (including renderDelta and wrapper rounding), so cuts stop overshooting their carried target; a fill-shrink pass re-sizes the optional ledger against the measured rendered excess.
-- Shared source guard across file and action summaries: sensitive paths and credential-bearing results are withheld from summaries, kept reads and action records. Bounded dedup keeps memory bounded on large histories.
-
+- A full or unwritable temporary folder no longer ends Pi: background-job logs now fail quietly, the command still runs and its output still reaches the agent, and the notices say the log is unavailable instead of naming a file that was not written.
 
 ## [1.19.12]
 
