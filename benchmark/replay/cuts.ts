@@ -64,7 +64,7 @@ function tuckCut(entries: any[]) {
 		before, mandatory, room, band, fits: (tokens: number, limit: number) => tokens < limit, opportunistic: false, unreduced: "draft did not reduce the request",
 		plan: (target: string) => {
 			const reserve = planningReserve(WINDOW, target === "band" ? band : room, 1, mandatory);
-			const draft = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary }, ctx, reserve, measure, undefined, true);
+			const draft = tuckObservedDraft(tuck, { branchEntries: manager.getBranch(), tokensBefore: before, previousSummary, keepRecentTokens: settings.keepRecentTokens }, ctx, reserve, measure, undefined, true);
 			return draft.compaction ? { draft: true, after: draft.after, mode: draft.mode, compaction: draft.compaction, reserve }
 				: { draft: false, capacityRejected: Boolean(draft.capacityRejected), reason: draft.unavailable };
 		},
