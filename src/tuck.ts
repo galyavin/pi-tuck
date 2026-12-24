@@ -7,6 +7,7 @@ import { hasCopiedHistory } from "./tuck/core/global-indices";
 import { forkClosing, closingSuffix, DEEPEST_SUFFIX, DIALOGUE_SUFFIX, workingFileBlock, WORKING_FILES_HEADER, WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION } from "./tuck/core/format";
 import { bandOf, carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
 import { tierSections } from "./tiers.js";
+import { keptTextSections } from "./kept-texts.js";
 import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
 import { MAX_ACTION_LINES, MAX_LEDGER_LINES, MAX_UNIQUE_ACTION_LINES, actionItems, actionRecords, ledgerItems, ledgerRecords } from "./ledger.js";
@@ -452,6 +453,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const lists = listsAt(boundary);
     // The tier sections are added on top of the filled summary below; the fill does not price them. The fallback after the draft guards the trim line.
     const tiers = tierSections(entries, boundary, new Set([current?.id, steerNotice?.id].filter((id): id is string => id !== undefined)), ctx.model?.contextWindow ?? 0);
+    const keptTexts = keptTextSections(entries, boundary, ctx.model?.contextWindow ?? 0);
     // Inverse of price: the largest character count whose price (including renderDelta) still fits the target.
     const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at) - renderDelta) * 4) - wrapperCharacters;
     const maxSummaryCharacters = maxSummaryCharactersAt(boundary);
@@ -806,19 +808,31 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         requestSummary = inertSummary([...offer.dialogue, ...inertLedger, ...keptResults, ...offer.thoughts], carried);
     }
     const plainSummary = offer.summary;
-    if (tiers) {
-        const nl = plainSummary.indexOf(String.fromCharCode(10));
-        offer = { ...offer, summary: nl === -1 ? plainSummary + tiers : plainSummary.slice(0, nl + 1) + tiers + plainSummary.slice(nl + 1) };
-    }
+    const extra = tiers + keptTexts;
+    const insertPart = (base: string, part: string) => {
+        const nl = base.indexOf(String.fromCharCode(10));
+        return nl === -1 ? base + part : base.slice(0, nl + 1) + part + base.slice(nl + 1);
+    };
+    if (extra) offer = { ...offer, summary: insertPart(plainSummary, extra) };
     let previewed = preview(offer.summary, boundary);
     let projection = previewed.messages;
     assertNativeToolRounds(projection);
     let after = requestSummary === undefined ? measure(projection, previewed.typedActions) : input.inertGuidance!(projection, requestSummary);
-    // Tiers are an enhancement, never a reason to refuse a cut the plain summary makes, or to land at or above the trim line (bandOf(room), where the automatic trim fires) and trim again almost at once: fall back to the plain summary then.
-    if (tiers && (after + reserveTokens >= model.contextWindow || after >= before || after >= bandOf(room))) {
-        const plainPreviewed = preview(plainSummary, boundary);
-        const plainAfter = requestSummary === undefined ? measure(plainPreviewed.messages, plainPreviewed.typedActions) : input.inertGuidance!(plainPreviewed.messages, requestSummary);
-        if (plainAfter < after) { offer = { ...offer, summary: plainSummary }; previewed = plainPreviewed; projection = plainPreviewed.messages; after = plainAfter; }
+    // The tier and kept sections are an enhancement, never a reason to refuse a cut the plain summary makes, or to land at or above the trim line (bandOf(room), where the automatic trim fires) and trim again almost at once. A session with much marked text must never get less than CORE alone: try the tiers without the kept part before falling back to the plain summary.
+    const overLine = () => after + reserveTokens >= model.contextWindow || after >= before || after >= bandOf(room);
+    const measureSummary = (summary: string) => {
+        const p = preview(summary, boundary);
+        return { previewed: p, after: requestSummary === undefined ? measure(p.messages, p.typedActions) : input.inertGuidance!(p.messages, requestSummary) };
+    };
+    if (extra && overLine()) {
+        if (tiers && keptTexts) {
+            const tiersOnly = measureSummary(insertPart(plainSummary, tiers));
+            if (tiersOnly.after < after) { offer = { ...offer, summary: insertPart(plainSummary, tiers) }; previewed = tiersOnly.previewed; projection = tiersOnly.previewed.messages; after = tiersOnly.after; }
+        }
+        if (overLine()) {
+            const plain = measureSummary(plainSummary);
+            if (plain.after < after) { offer = { ...offer, summary: plainSummary }; previewed = plain.previewed; projection = plain.previewed.messages; after = plain.after; }
+        }
     }
     // Selection priced candidates by raw length, but admission measures the rendered summary. If the rendered draft does not
     // fit, fall back to the floor representation (the smallest, already measured) rather than refusing a cut that fits.
@@ -833,8 +847,8 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         return { unavailable: "pi-tuck's draft does not reduce context within the request budget", capacityRejected: after + reserveTokens >= model.contextWindow, floorMessages: floorProjection, floorTypedActions: floorPreview.typedActions };
     const mode: DraftMode = compiled.step === "whole" ? "dialogue" : "shrunk";
     return { requestSummary, compaction: { summary: offer.summary, firstKeptEntryId: entries[boundary]?.id ?? "", tokensBefore: input.tokensBefore,
-        // The receipt's target includes the tier bytes when tiers ride in the summary, so the cap stays exact.
-        details: { ...detailsAt(boundary), tokensAfter: after, carriedTarget: target + (offer.summary !== plainSummary ? Math.ceil(tiers.length / 4) : 0), view: mode === "dialogue" ? "complete-dialogue" : "shrunk-dialogue", mode,
+        // The receipt's target includes the tier and kept bytes when they ride in the summary, so the cap stays exact.
+        details: { ...detailsAt(boundary), tokensAfter: after, carriedTarget: target + (offer.summary !== plainSummary ? Math.ceil((tiers.length + keptTexts.length) / 4) : 0), view: mode === "dialogue" ? "complete-dialogue" : "shrunk-dialogue", mode,
             ...(workingSet.files.length || workingSet.rejected ? { workingSet: { carried: carried.map(file => file.path), offered: workingSet.files.length, rejected: workingSet.rejected } } : {}) } }, after, mode };
 }
 

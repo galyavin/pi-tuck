@@ -48,7 +48,7 @@ To pin a release, add its version: `pi install npm:pi-tuck@<version>` (see [Rele
 ## How it works
 
 - A cut replaces older turns in the model's context with a summary. The full session stays saved.
-- The summary keeps the current prompt, the first prompt, recent turns, the newest output of commands a prompt told the agent to run, and pointers to files and tool actions.
+- The summary keeps the current prompt, the first prompt, recent turns, the newest output of commands a prompt told the agent to run, and pointers to files and tool actions. At windows of 128,000 tokens and above it also carries the person's earlier messages and the closing text of each earlier turn, shortened to one shared length, each with a reference for lookup.
 - Files the agent wrote or edited since the last prompt, and files it read more than once, ride whole after the summary while they fit, if the file on disk still matches.
 - Each summary starts with the previous summary's dialogue unchanged, so a provider's prompt cache can serve that part again.
 - When a reply spends its whole output on thinking, pi-tuck makes room and asks the model to act.

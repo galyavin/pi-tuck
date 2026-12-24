@@ -62,6 +62,8 @@ export interface Options {
  thrash?: { lengthStopOutput?: number };
  /** Open with a cut, then `replies` replies whose recorded prompts start at `kept` tokens and grow by `growth` each: the cold-cache charge's inputs. */
  growth?: { firstCut?: boolean; kept: number; growth: number; replies: number; cached?: boolean; output?: number };
+ /** Alias of `growth`, kept so tests written against the old lean-line fixture still seed the same inputs. */
+ lean?: { firstCut?: boolean; kept: number; growth: number; replies: number; cached?: boolean; output?: number };
  /** Start a fresh AgentSession from a saved branch, including learned-budget receipts. */
  branch?: SessionEntry[];
  /** Capture normalized request hashes only for comparisons that need them. */
@@ -454,14 +456,15 @@ export async function harness(options: Options) {
    if (options.thrash.lengthStopOutput) reply.usage.output = reply.usage.totalTokens = options.thrash.lengthStopOutput;
    manager.appendMessage(reply);
   }
-  if (options.growth) {
-   if (!options.growth.firstCut) manager.appendCompaction(serializeTranscript([{ kind: 'omission', reason: 'Earlier work, summarized.' }]) + DIALOGUE_SUFFIX, '', 1000, { compactor: 'pi-tuck', version: 2, adapter: 'standalone', keptUserTurns: 0 }, true);
-   for (let i = 0; i < options.growth.replies; i++) {
+  const seed = options.growth ?? options.lean;
+  if (seed) {
+   if (!seed.firstCut) manager.appendCompaction(serializeTranscript([{ kind: 'omission', reason: 'Earlier work, summarized.' }]) + DIALOGUE_SUFFIX, '', 1000, { compactor: 'pi-tuck', version: 2, adapter: 'standalone', keptUserTurns: 0 }, true);
+   for (let i = 0; i < seed.replies; i++) {
     const reply = replyOf([{ type: 'text', text: `Step ${i}.` }]);
-    reply.usage.input = reply.usage.totalTokens = options.growth.kept + i * options.growth.growth;
+    reply.usage.input = reply.usage.totalTokens = seed.kept + i * seed.growth;
     // `cached`: each reply after the first read the whole previous prompt from the server's cache.
-    if (options.growth.cached && i > 0) { reply.usage.cacheRead = options.growth.kept + (i - 1) * options.growth.growth; reply.usage.input -= reply.usage.cacheRead; }
-    if (options.growth.output) reply.usage.output = options.growth.output;
+    if (seed.cached && i > 0) { reply.usage.cacheRead = seed.kept + (i - 1) * seed.growth; reply.usage.input -= reply.usage.cacheRead; }
+    if (seed.output) reply.usage.output = seed.output;
     manager.appendMessage(reply);
    }
   }

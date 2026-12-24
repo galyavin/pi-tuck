@@ -58,13 +58,15 @@ function collect(entries: SessionEntry[], keptFrom: number, protectedIds: Set<st
 const TIER1_LABEL = "person messages (oldest become source pointers past the ceiling)";
 // Length after the record escaping (each backslash, line feed and carriage return takes two characters).
 const escapedLength = (text: string) => text.length + (text.match(/\\|[\n\r]/g)?.length ?? 0);
-// One shared clip length for every message: the largest, up to 250+250, at which the
+// One shared clip length for every item: the largest, up to 250+250, at which the
 // whole escaped section fits the ceiling. Past even 10+10, the oldest and newest lines
 // stay and the middle becomes one count line naming the first and last omitted id.
-function renderTier1(items: Item[], window: number): string {
-	const ceiling = Math.round(20_000 * (window / 250_000));
+// `title` is the section title in the record ("Tier1: " etc.), `noun` the word the count
+// line uses for the omitted items ("messages", "kept texts").
+export function renderEvenShare(items: Item[], window: number, ceilingTokens: number, label: string, title: string, noun: string): string {
+	const ceiling = Math.round(ceilingTokens * (window / 250_000));
 	const line = (item: Item, clipTokens: number) => `#${item.id}: ${clipHeadTail(item.text, Math.floor(clipTokens / 2), Math.floor(clipTokens / 2))}`;
-	const overhead = "Tier1: ".length + escapedLength(TIER1_LABEL) + 2 + 1;
+	const overhead = title.length + escapedLength(label) + 2 + 1;
 	// Escaped length of a line at a clip, from prefix/suffix escaped-length arrays built once per item: the binary search
 	// probes about nine clips, and rebuilding every line per probe made large sessions cost seconds per trim.
 	const marker = escapedLength("\n…[clipped]…\n");
@@ -89,7 +91,7 @@ function renderTier1(items: Item[], window: number): string {
 		while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fits(mid)) lo = mid; else hi = mid; }
 		return items.map(item => line(item, lo)).join("\n");
 	}
-	const note = (first: Item, last: Item, count: number) => `(${count} messages between these are omitted: first ${first.id}, last ${last.id}; find them with tuck_search)`;
+	const note = (first: Item, last: Item, count: number) => `(${count} ${noun} between these are omitted: first ${first.id}, last ${last.id}; find them with tuck_search)`;
 	// Reserve the count line, then take the oldest and newest floor-clipped lines that fit.
 	const lines = items.map(item => line(item, lo));
 	const reserve = escapedLength(note(items[0]!, items[items.length - 1]!, items.length)) + 2;
@@ -103,6 +105,10 @@ function renderTier1(items: Item[], window: number): string {
 		if (fromOldest) a++; else b--;
 	}
 	return [...lines.slice(0, a), note(items[a]!, items[b - 1]!, b - a), ...lines.slice(b)].join("\n");
+}
+
+function renderTier1(items: Item[], window: number): string {
+	return renderEvenShare(items, window, 20_000, TIER1_LABEL, "Tier1: ", "messages");
 }
 
 function renderTier2(items: Item[], window: number): string {

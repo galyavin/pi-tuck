@@ -7,6 +7,7 @@ const base: Options = {
 	at: 'tool', host: 100, systemTokens: 800, fresh: 3_000, keepRecent: 2_000, complete: 45_000, persist: true, rounds: 48, laterResult: 4_000, noHistory: true,
 	limits: { contextWindow: 128_000, maxTokens: 16_384 }, reserveTokens: 16_384, cutAtDefault: true, modelApi: 'openai-completions',
 	growth: { kept: 30_000, growth: 1_000, replies: 12 },
+	lean: { kept: 30_000, growth: 1_000, replies: 12 },
 	compaction: { requestReserve: undefined },
 };
 const priced = (input: number, output: number) => ({ ...base.limits!, cost: { input, output, cacheRead: input / 10, cacheWrite: 0 } }) as never;

@@ -3,10 +3,15 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.20.0]
+
+### Added
+
+- Extensions can mark text on a tool result with `details.piTuckKeep`. After a trim, marked text is carried in the summary, whole while all of it fits a shared ceiling (12,000 estimated tokens at a 250,000-token window, scaled with the window, off below 128,000); beyond the ceiling, all marked texts are shortened to one shared length. Marked text that is not found word-for-word in the result is ignored, and credential-shaped matches are redacted.
 
 ### Changed
 
+- At windows of 128,000 tokens and above, a summary now also carries the person's earlier messages and the closing text of each earlier turn, shortened to one shared length, each with a reference the agent can use to read the original. Below 128,000 the summary is unchanged.
 - Paid models no longer trim early to save money: every model trims at the normal line (or native Pi's line when a session keeps re-reading dropped files). Long sessions on paid models can cost more. `cutAt` still trims earlier for lower cost.
 
 ## [1.19.15]
