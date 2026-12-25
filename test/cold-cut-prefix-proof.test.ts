@@ -59,13 +59,20 @@ test('prefix proof: next request after the cut reuses the cut request up to the 
 		expect(requests.length).toBe(2);
 		// requests[0]: the original request (old summary, progress report). requests[1]: the resend carrying the cut
 		// (the request the server cached). The installed summary must be byte for byte that resend's summary.
-		expect(requests.length).toBe(2);
 		const resendSummary = summaryText(requests[1]);
 		expect(resendSummary, 'resend carries the cut summary').toBeDefined();
 		const persisted = readFileSync(h.manager.getSessionFile()!, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 		const coldSaved = persisted.filter((e: any) => e.type === 'compaction' && e.details?.diagnosticReceipt?.reason === COLD_CUT_REASON);
 		expect(coldSaved).toHaveLength(1);
 		expect(coldSaved[0].summary, 'installed summary is byte for byte the resend summary').toBe(resendSummary);
+		// Third request: the next turn after the cut. Its summary message must equal the resend's byte for byte
+		// (lookup wording included) — that is the cache claim. (Messages before the summary are the harness's
+		// host-input re-chunking between turns, present on every request pair, not a cut effect.)
+		const result2 = await h.run();
+		expect(result2.last?.stopReason).toBe('stop');
+		expect(requests.length).toBe(3);
+		const summaryMessage = (body: any) => JSON.stringify(body.messages.find((m: any) => JSON.stringify(m).includes('user omitted')));
+		expect(summaryMessage(requests[2]), 'next turn summary equals the resend summary byte for byte').toBe(summaryMessage(requests[1]));
 	} finally {
 		await h.cleanup();
 		server.close();
