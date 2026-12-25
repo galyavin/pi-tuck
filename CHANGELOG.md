@@ -13,6 +13,11 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 - Every carried report now shows the tool answer on one line after the command (whole up to 400 characters, then head and tail), so a refused send no longer reads as a report that was sent.
 
+### Tested
+
+- Trims at the window line, on the recorded long sessions.
+- Cold-cache trims checked on recorded trims, not by the memory test.
+
 ## [1.20.1]
 
 ### Fixed
