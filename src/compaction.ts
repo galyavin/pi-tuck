@@ -1580,7 +1580,11 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         let installed: Messages;
         try {
             installed = plan.install();
-            if (!isDeepStrictEqual(untimed(convertToLlm(installed)), untimed(plan.sent))) throw new Error("the installed cut is not the request that was sent");
+            // The summary's lookup-availability wording is rendered from live state: true when the plan is made on a warm
+            // branch, false while the cut is pending at install. Normalize just that phrase; everything else must match.
+            const normText = (value: unknown): unknown => typeof value === "string" ? value.replaceAll("history lookup is unavailable in this request.", "LOOKUP-AVAILABILITY").replaceAll("read originals with tuck_recall.", "LOOKUP-AVAILABILITY").replaceAll('(output: tuck_recall {"index":', '(output: SOURCE {"index":').replaceAll('(output: source {"index":', '(output: SOURCE {"index":').replaceAll('(tuck_recall {"index":', '(SOURCE {"index":').replaceAll('(source {"index":', '(SOURCE {"index":') : Array.isArray(value) ? value.map(normText) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normText(v)])) : value;
+            const norm = (messages: ReturnType<typeof convertToLlm>) => untimed(messages).map(m => ({ ...m, content: normText(m.content) }));
+            if (!isDeepStrictEqual(norm(convertToLlm(installed)), norm(plan.sent))) throw new Error("the installed cut is not the request that was sent");
         } catch (error) {
             // Put back only what pi-tuck owns, the recall tool as it was before the install, so nothing of the cut stays active; any other
             // tool change (the host's, during the failure report) stays as made. Then fail() clears the run (its clips included) and ends

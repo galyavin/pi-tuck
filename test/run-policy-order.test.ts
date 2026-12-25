@@ -165,10 +165,10 @@ test('a log that fails is dropped once: the job goes on, and the model is not po
 	j.child.stdout.write('late output');
 	await vi.advanceTimersByTimeAsync(1100);
 	expect(await j.result).toBe(0);
-	expect(j.text()).toContain('Log unavailable.');
+	expect(j.text()).toContain('Log unavailable, the temp folder could not be written.');
 	expect(j.text()).not.toContain('Full log');
 	j.child.emit('exit', 0, null); await vi.advanceTimersByTimeAsync(200);
-	expect(h.notices[0]!.content).toContain('Log unavailable.');
+	expect(h.notices[0]!.content).toContain('Log unavailable, the temp folder could not be written.');
 	expect(j.log.ended).not.toHaveBeenCalled();
 	expect(kills()).toBe(0);
 });

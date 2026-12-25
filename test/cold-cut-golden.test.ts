@@ -1,4 +1,4 @@
-// Byte identity with the build before the handoff repair (276f829): a warm request and an ordinary cold cut send the same wire bodies,
+// Byte identity with the recorded build (the port: main + the L8/L9 repairs): a warm request and an ordinary cold cut send the same wire bodies,
 // save the same session file, and the reopened session's next request is the same. The fixture was recorded by this file with its imports
 // pointed at a 276f829 tree (COLD_GOLDEN_WRITE=1 writes it); here it runs on the current tree and compares. The fixture keeps the digest of the
 // normalized record (about 1.7 MB); the record itself goes to .cache/, so a mismatch can be diffed against one recorded on 276f829.
@@ -26,7 +26,9 @@ function normalize(value: unknown, dir: string) {
 		if (key === 'build') return '<build>'; // the source hash: it differs between the two trees by construction
 		if (key === 'durationMs') return '<ms>';
 		if (typeof v === 'string' && (key && /(^id$|Id$|^boundary$|^prompt_cache_key$)/.test(key) || /^[0-9a-f]{8}$|^[0-9a-f-]{36}$/.test(v))) { if (!ids.has(v)) ids.set(v, `#${ids.size}`); return ids.get(v); }
-		return typeof v === 'string' ? v.split(dir).join('<dir>') : v;
+		// Entry and receipt ids are also embedded inside summary text and typedActions JSON: mask every 8-hex token
+		// in order of first use, so the digest does not depend on the run's random ids.
+		return typeof v === 'string' ? v.split(dir).join('<dir>').replace(/\b[0-9a-f]{8}\b/g, m => { if (!ids.has(m)) ids.set(m, `#${ids.size}`); return ids.get(m)!; }) : v;
 	};
 	return walk(value);
 }

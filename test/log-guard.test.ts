@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { softOperations } from '../src/run-policy';
+import { makeGeneration, softOperations } from '../src/run-policy';
 
 // A temp folder that cannot be written (the pi-softjob directory exists but is read-only) makes the log
 // stream error. Without a handler that error is uncaught and ends Pi; with the guard the command still
@@ -30,7 +30,7 @@ test('a log stream error in the foreground does not end the call and output stil
 	process.env.TMPDIR = t.base;
 	try {
 		const { pi } = fakePi();
-		const ops = softOperations(pi, 10_000);
+		const ops = softOperations(pi, 10_000, makeGeneration());
 		const received: Buffer[] = [];
 		const result = await ops.exec('printf hello-log', process.cwd(), { onData: (d: Buffer) => received.push(d) } as never);
 		expect(result.exitCode).toBe(0);
@@ -47,7 +47,7 @@ test('a log stream error after the deadline names no full log in the deadline no
 	process.env.TMPDIR = t.base;
 	try {
 		const { pi, sent } = fakePi();
-		const ops = softOperations(pi, 50);
+		const ops = softOperations(pi, 50, makeGeneration());
 		const received: Buffer[] = [];
 		const result = await ops.exec('sleep 0.4; printf late-output', process.cwd(), { onData: (d: Buffer) => received.push(d) } as never);
 		expect(result.exitCode).toBe(0);
@@ -74,7 +74,7 @@ test('a TMPDIR below a regular file does not throw: the command returns exit cod
 	process.env.TMPDIR = join(blocker, 'nested');
 	try {
 		const { pi } = fakePi();
-		const ops = softOperations(pi, 5000);
+		const ops = softOperations(pi, 5000, makeGeneration());
 		const received: Buffer[] = [];
 		const result = await ops.exec('printf mkdir-output', process.cwd(), { onData: (d: Buffer) => received.push(d) } as never);
 		expect(result.exitCode).toBe(0);

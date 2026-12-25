@@ -92,8 +92,15 @@ function tailLines(file: string, count: number, maxChars: number): string {
 }
 
 // Operations for the bash tool: same as Pi's local shell, plus stdin from /dev/null, its own process group, a log file and the soft deadline.
+// A new live session generation. installRunPolicy retires it at session_shutdown; tests that drive
+// softOperations directly own the generation they make.
+export function makeGeneration(): Gen {
+	const gen: Gen = { live: true, jobs: new Set() };
+	gens.add(gen);
+	return gen;
+}
 // Bound to one session generation: its jobs belong to it, and its notices go out only while it is live.
-function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOperations {
+export function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOperations {
 	const stock = pipkg.createLocalBashOperations();
 	return {
 		exec(command, cwd, opts) {
@@ -211,8 +218,7 @@ export function installRunPolicy(pi: ExtensionAPI): void {
 			const mode = (ctx as { mode?: string }).mode;
 			if (mode !== "tui" && mode !== "rpc") return;
 			const deadlineMs = Number(process.env.PI_SOFTJOB_DEADLINE_S ?? 900) * 1000;
-			current = { live: true, jobs: new Set() };
-			gens.add(current);
+			current = makeGeneration();
 			pi.registerTool(createBashToolDefinition(process.cwd(), { operations: softOperations(pi, deadlineMs, current) }));
 		});
 		pi.on("session_shutdown", () => { retire(current); current = undefined; });
