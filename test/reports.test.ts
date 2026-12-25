@@ -81,3 +81,46 @@ describe("newest-first fill order", () => {
 		expect(sec).not.toContain("oldest");
 	});
 });
+
+describe("carried tool answer (repair)", () => {
+	const result = (callId: string, text: string, isError = false) => ({
+		type: "message", id: "r" + callId, parentId: null, timestamp: "2026-12-24T00:00:00Z",
+		message: { role: "toolResult", toolCallId: callId, toolName: "bash", isError, content: [{ type: "text", text }], timestamp: 0 },
+	} as any);
+	const send = `telex send bob x 's' '${PROSE.repeat(2)}'`;
+
+	test("an error result's answer text is in the section", () => {
+		const sec = reportsSection([entry("e1", send), result("ce1", "Not sent: recipient bob is unknown", true)], 1, new Set(), 250_000);
+		expect(sec).toContain("Not sent: recipient bob is unknown");
+	});
+	test("a command of several sends, refusal not last: the refusal line is present", () => {
+		const cmd = `telex send bob x 's' '${PROSE.repeat(2)}'\ntelex send carol x 's' '${PROSE.repeat(2)}'`;
+		const sec = reportsSection([entry("e1", cmd), result("ce1", "sent to bob\nNot sent: recipient carol is unknown\nsent to dan")], 1, new Set(), 250_000);
+		expect(sec).toContain("Not sent: recipient carol is unknown");
+	});
+	test("a result without an error flag whose text says Not sent: that text is present", () => {
+		const sec = reportsSection([entry("e1", send), result("ce1", "Not sent: room is full")], 1, new Set(), 250_000);
+		expect(sec).toContain("Not sent: room is full");
+	});
+	test("a call with no result shows the fixed words", () => {
+		const sec = reportsSection([entry("e1", send)], 1, new Set(), 250_000);
+		expect(sec).toContain("no result recorded");
+	});
+	test("an answer over 400 characters keeps head and tail on one line", () => {
+		const long = "HEAD-" + "word ".repeat(120) + "TAIL-END";
+		const flat = long.replace(/\s+/gu, " ").trim();
+		const expected = `${flat.slice(0, 200)} ... ${flat.slice(-200)}`;
+		expect(expected.length).toBeLessThanOrEqual(405);
+		const sec = reportsSection([entry("e1", send), result("ce1", long)], 1, new Set(), 250_000);
+		expect(sec).toContain(expected);
+	});
+	test("selection is unchanged: the same items, newest first, only answer lines added", () => {
+		const mk = (tag: string) => `telex send bob x '${tag}' '${PROSE.repeat(30)}'`;
+		const sec = reportsSection(
+			[entry("oldest", mk("oldest")), entry("middle", mk("middle")), entry("newest", mk("newest"))],
+			3, new Set(), 128_000);
+		const ids = [...sec.matchAll(/#([A-Za-z0-9_-]+):/gu)].map(m => m[1]);
+		expect(ids).toEqual(["newest"]);
+		expect(sec).toContain("no result recorded");
+	});
+});

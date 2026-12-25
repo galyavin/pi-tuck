@@ -3,6 +3,16 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.21.0]
+
+### Added
+
+- The summary now carries the agent's newest report across one trim: whole when it fits the room for reports, otherwise named so the agent can read it back. The room is limited, and older reports give way to newer ones.
+
+### Fixed
+
+- Every carried report now shows the tool answer on one line after the command (whole up to 400 characters, then head and tail), so a refused send no longer reads as a report that was sent.
+
 ## [1.20.1]
 
 ### Fixed

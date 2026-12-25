@@ -9,6 +9,7 @@
 // the section removed, output is byte-identical to 1.20.0.
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { serializeRecord } from "./tuck/core/transcript.js";
+import { textOf } from "./tuck/core/content.js";
 
 const CHARS_PER_TOKEN = 4;
 const MIN_WINDOW = 128_000;
@@ -83,7 +84,17 @@ export function extractBodies(cmd: string): string[] {
 	return bodies;
 }
 
-type Item = { id: string; command: string };
+type Item = { id: string; command: string; answer: string | undefined };
+
+// The tool answer to a call: the first toolResult after the call with the same toolCallId, anywhere on the branch.
+function resultText(entries: SessionEntry[], from: number, callId: string): string | undefined {
+	for (let j = from + 1; j < entries.length; j++) {
+		const e = entries[j] as any;
+		if (e?.type === "message" && e.message?.role === "toolResult" && e.message.toolCallId === callId && Array.isArray(e.message.content))
+			return textOf(e.message.content);
+	}
+	return undefined;
+}
 
 function collectReports(entries: SessionEntry[], keptFrom: number, protectedIds: Set<string>): Item[] {
 	const out: Item[] = [];
@@ -92,11 +103,19 @@ function collectReports(entries: SessionEntry[], keptFrom: number, protectedIds:
 		if (e?.type !== "message" || e.message?.role !== "assistant" || protectedIds.has(e.id)) continue;
 		if (!Array.isArray(e.message.content)) continue;
 		for (const b of e.message.content) {
-			if (b?.type !== "toolCall" || b.name !== "bash" || typeof b.arguments?.command !== "string") continue;
-			if (extractBodies(b.arguments.command).some(isProse)) out.push({ id: e.id, command: b.arguments.command });
+			if (b?.type !== "toolCall" || b.name !== "bash" || typeof b.arguments?.command !== "string" || typeof b.id !== "string") continue;
+			if (extractBodies(b.arguments.command).some(isProse)) out.push({ id: e.id, command: b.arguments.command, answer: resultText(entries, i, b.id) });
 		}
 	}
 	return out;
+}
+
+// One line carrying the tool answer: whitespace collapsed, whole up to 400 characters, then head and tail with " ... " between.
+// The fixed words when the call has no result. No classification: the line shows the answer, whatever the tool said.
+export function answerLine(answer: string | undefined): string {
+	if (answer === undefined) return "no result recorded";
+	const flat = answer.replace(/\s+/gu, " ").trim();
+	return flat.length <= 400 ? flat : `${flat.slice(0, 200)} ... ${flat.slice(-200)}`;
 }
 
 export function reportsSection(entries: SessionEntry[], keptFrom: number, protectedIds: Set<string>, window: number): string {
@@ -112,7 +131,8 @@ export function reportsSection(entries: SessionEntry[], keptFrom: number, protec
 		const item = items[k]!;
 		const line = `#${item.id}: ${item.command}`;
 		const cost = escapedLength(line) + 2;
-		if (used + cost <= room) { lines.push(line); used += cost; }
+		// The answer line rides outside the room: selection and cost stay as 1.21.0 measured them.
+		if (used + cost <= room) { lines.push(line, answerLine(item.answer)); used += cost; }
 		else if (k === items.length - 1 && !newestOmitted) {
 			newestOmitted = true;
 			const pointer = `(newest report not shown: entry ${item.id}; find it with tuck_recall)`;
