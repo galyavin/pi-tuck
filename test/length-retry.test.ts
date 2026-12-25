@@ -178,7 +178,7 @@ test('act-now: none when the operator queued input during the stalled reply', as
  const wire: { messages: { role: string; content: unknown }[] }[] = [];
  let queued = false;
  const h = await harness({ at: 'prompt', complete: 0, noHistory: true, noOpening: true, host: 200, systemTokens: 800,
-  limits: { contextWindow: 65_536, maxTokens: 16_384 }, reserveTokens: 16_384, piRequestPath: true,
+  limits: { contextWindow: 65_536, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
   compaction: { requestReserve: undefined }, thinkingOnlyLength: n => n === 1, replyTokens: () => 2_000,
   onWire: context => { wire.push(structuredClone(context as never)); if (!queued) { queued = true; void h.session.followUp('Are you stuck?'); } } });
  try {
