@@ -27,6 +27,18 @@ describe("body extraction", () => {
 		const bodies = extractBodies(`MSG='${PROSE.repeat(2)}'\ntelex send bob x 'subject' "$MSG"`);
 		expect(bodies.some(isProse)).toBe(true);
 	});
+	test("send whose body is followed by a short quoted argument still qualifies", () => {
+		const bodies = extractBodies(`telex send bob x '${PROSE.repeat(2)}' 'short'`);
+		expect(bodies.some(isProse)).toBe(true);
+	});
+	test("send whose body sits in a variable qualifies", () => {
+		const bodies = extractBodies(`BODY='${PROSE.repeat(2)}'\ntelex send bob x 'subject' 'short'`);
+		expect(bodies.some(isProse)).toBe(true);
+	});
+	test("send with a body under 200 characters does not qualify", () => {
+		const bodies = extractBodies(`telex send bob x 'Short body. Not enough.'`);
+		expect(bodies.some(isProse)).toBe(false);
+	});
 });
 
 const entry = (id: string, command: string) => ({

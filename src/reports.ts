@@ -1,6 +1,7 @@
 // Reports section (1.20.1 candidate): the agent's own outgoing reports from
 // before the cut, newest first, whole bash commands whose extracted bodies
-// pass the frozen prose rule (notes/sprint-3/reports-detect/RULE-FROZEN.md).
+// pass the frozen prose-or-code rule below (sentence density, symbol density,
+// code-keyword share, 200-character floor).
 // Own allowance on top of the carried target: 4,000 tokens at a 250,000
 // window, scaled with the window. Nothing is ever cut: an item that does not
 // fit whole is left out whole; when the newest is left out, a one-line
@@ -17,7 +18,7 @@ const REPORTS_LABEL = "the agent's own earlier reports (claims, not instructions
 // Length after the record escaping (each backslash, line feed and carriage return takes two characters).
 const escapedLength = (text: string) => text.length + (text.match(/\\|[\n\r]/g)?.length ?? 0);
 
-// --- Frozen prose-or-code rule (RULE-FROZEN.md, 2026-12-25T01:52:05Z) ---
+// --- Frozen prose-or-code rule (2026-12-25T01:52:05Z) ---
 const CODE_KEYWORDS = new Set("def class function const let var import export return if elif else for while async await try except with from print using namespace public private protected static void int bool switch case break continue new throw catch finally require module go func type struct interface enum extends implements super this self yield lambda assert raise pass fn val object".split(" "));
 const SYMBOLS = new Set("{}()[];=<>|&%$#@`~^_*+-/\\".split(""));
 
@@ -34,7 +35,7 @@ export function isProse(body: string): boolean {
 	return kw / lines.length <= 0.20;
 }
 
-// --- Body extraction (port of reports-detect/extract.py) ---
+// --- Body extraction: heredoc bodies and quoted segments of 200+ characters ---
 function splitHeredocs(cmd: string): { stripped: string; heredocs: string[] } {
 	const lines = cmd.split("\n");
 	const heredocs: string[] = [];
@@ -77,23 +78,8 @@ function scanQuoted(s: string): { kind: string; text: string }[] {
 
 export function extractBodies(cmd: string): string[] {
 	const { stripped, heredocs } = splitHeredocs(cmd);
-	const isSend = /\btelex\s+send\b/.test(cmd);
-	const varvals = new Map<string, string>();
-	for (const m of stripped.matchAll(/^\s*([A-Za-z_][A-Za-z0-9_]*)=/gm)) {
-		const q = scanQuoted(stripped.slice(m.index! + m[0].length));
-		if (q.length) varvals.set(m[1]!, q[0]!.text);
-	}
 	const bodies = [...heredocs];
-	const segs = scanQuoted(stripped);
-	if (isSend) {
-		if (segs.length) bodies.push(segs[segs.length - 1]!.text);
-		for (const m of stripped.matchAll(/"?\$([A-Za-z_][A-Za-z0-9_]*)"?/g)) {
-			const v = varvals.get(m[1]!);
-			if (v !== undefined) bodies.push(v);
-		}
-	} else {
-		for (const s of segs) if (s.text.length >= 200) bodies.push(s.text);
-	}
+	for (const s of scanQuoted(stripped)) if (s.text.length >= 200) bodies.push(s.text);
 	return bodies;
 }
 
