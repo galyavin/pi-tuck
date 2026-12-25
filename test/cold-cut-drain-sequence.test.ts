@@ -46,7 +46,7 @@ async function runScenario(s: Scenario) {
 		second.push({ type: 'done', reason: 'stop', message: { role: 'assistant', stopReason: 'stop', content: [] } } as any);
 		second.end();
 		return second;
-	}, () => ({ saved: true, report: () => {}, decide: () => { selected = true; return { messages: [] }; } }));
+	}, () => ({ saved: true, report: () => {}, decide: () => { selected = true; return { messages: [] } as any; } }));
 	try {
 		const out = stream(m, { messages: [] } as any, { signal: ctl.signal } as any);
 		const events: unknown[] = [];
