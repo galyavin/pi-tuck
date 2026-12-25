@@ -9,6 +9,10 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 - The reply room is raised after a length stop only when the stop was room-caused: the reply's output reached at least 90% of the room left for output (window, safety margin and prompt of that same reply). A stop at the model's own cap with room to spare no longer raises the reply room or moves the thrash trigger's cap.
 
+### Not yet covered
+
+- A reply cut off by the window limit in the middle of visible text or a tool call still ends the run with a notice, as in Pi without pi-tuck. Thinking-only cut-offs are retried as before. A fix for the other kinds follows as its own patch.
+
 ## [1.20.0]
 
 ### Added
