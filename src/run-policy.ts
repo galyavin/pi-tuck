@@ -28,16 +28,34 @@ function shellCode(command: string): string {
 		.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''");
 }
 
-// ---- Soft-deadline jobs. Module-level, so one set of process handlers serves every extension instance. ----
-type Job = { pgid: number };
-const jobs = new Set<Job>(); // live jobs
+// ---- Soft-deadline jobs. Each session generation owns its jobs; one set of process handlers serves every extension instance. ----
+// A generation is born at session_start and retired at session_shutdown. A job's kill and its notice reach only the generation that started it.
+type Job = { pgid: number; killed: boolean; closed: boolean; timer?: NodeJS.Timeout };
+type Gen = { live: boolean; jobs: Set<Job> };
+const gens = new Set<Gen>(); // live generations: the process-exit sweep reaches their jobs
 let jobCount = 0;
 function killGroup(pgid: number, sig: NodeJS.Signals = "SIGTERM") {
 	try { process.kill(-pgid, sig); } catch { /* gone */ }
 }
+// The one way to stop a job. Disarming the deadline here means a job told to stop can no longer be reported as moved to the background,
+// and a second stop does not signal again. The child may take time to exit; the exit path settles the call.
+function stop(job: Job) {
+	if (job.killed) return;
+	job.killed = true;
+	clearTimeout(job.timer);
+	killGroup(job.pgid, "SIGKILL");
+}
+// Retire first, then signal: an exit that the kill causes finds a dead generation and sends no notice. A second shutdown does nothing.
+function retire(gen: Gen | undefined) {
+	if (!gen?.live) return;
+	gen.live = false;
+	gens.delete(gen);
+	const doomed = [...gen.jobs];
+	gen.jobs.clear();
+	for (const job of doomed) stop(job);
+}
 function killAll() {
-	for (const job of jobs) killGroup(job.pgid, "SIGKILL");
-	jobs.clear();
+	for (const gen of gens) for (const job of gen.jobs) stop(job);
 }
 let handlersInstalled = false;
 function installExitHandlers() {
@@ -74,7 +92,8 @@ function tailLines(file: string, count: number, maxChars: number): string {
 }
 
 // Operations for the bash tool: same as Pi's local shell, plus stdin from /dev/null, its own process group, a log file and the soft deadline.
-export function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperations {
+// Bound to one session generation: its jobs belong to it, and its notices go out only while it is live.
+function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOperations {
 	const stock = pipkg.createLocalBashOperations();
 	return {
 		exec(command, cwd, opts) {
@@ -83,46 +102,72 @@ export function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperat
 			// A model-set timeout, or a shell that takes the command another way, keeps Pi's own runner.
 			if (timeout !== undefined || (shell.commandTransport ?? "argv") !== "argv") return stock.exec(command, cwd, opts);
 			if (signal?.aborted) return Promise.reject(new Error("aborted"));
+			if (!gen.live) return Promise.reject(new Error("the session that owns this tool has ended"));
 			const dir = `${process.env.TMPDIR || tmpdir()}/pi-softjob`;
-			try { mkdirSync(dir, { recursive: true }); } catch { /* the log stream reports it */ }
 			const log = `${dir}/${process.pid}-${++jobCount}.log`;
-			const logStream = createWriteStream(log);
+			let logStream: ReturnType<typeof createWriteStream> | undefined;
 			// A full temp folder makes the log stream error. Without a handler that error is uncaught and ends Pi;
 			// once the log is dead, keep the command running and deliver its output to the agent, and say so honestly.
 			let logDead = false;
-			logStream.on("error", () => { logDead = true; });
-			const child = spawn(shell.shell, [...shell.args, command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-			const job: Job = { pgid: child.pid! };
-			jobs.add(job);
+			try { mkdirSync(dir, { recursive: true }); } catch { /* the log stream reports it */ }
+			let child: ReturnType<typeof spawn>;
+			try {
+				logStream = createWriteStream(log);
+				logStream.on("error", () => { logDead = true; });
+				child = spawn(shell.shell, [...shell.args, command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+			} catch (err) {
+				logStream?.end();
+				return Promise.reject(err);
+			}
+			// A spawn that failed has no pid and may have no pipes: nothing to register, signal or time. Its error arrives on the next tick; close the log once and fail the call.
+			if (child.pid === undefined) {
+				let failed = false;
+				return new Promise((_done, fail) => child.on("error", (err) => {
+					if (failed) return;
+					failed = true;
+					child.stdout?.destroy(); child.stderr?.destroy(); logStream!.end();
+					fail(err);
+				}));
+			}
+			const job: Job = { pgid: child.pid, killed: false, closed: false };
+			gen.jobs.add(job);
 			installExitHandlers();
 			const startedAt = Date.now();
 			let background = false;
-			const feed = (data: Buffer) => { if (!logDead) logStream.write(data); if (!background) onData(data); };
-			child.stdout.on("data", feed);
-			child.stderr.on("data", feed);
-			const onAbort = () => killGroup(job.pgid, "SIGKILL"); // Esc before the deadline kills the whole group
+			const feed = (data: Buffer) => { if (!logDead) logStream!.write(data); if (!background) onData(data); };
+			child.stdout?.on("data", feed);
+			child.stderr?.on("data", feed);
+			const onAbort = () => stop(job); // Esc before the deadline kills the whole group
 			signal?.addEventListener("abort", onAbort, { once: true });
+			// The one cleanup. Every path calls it; the first caller wins and the rest do nothing.
+			const close = () => {
+				if (job.closed) return false;
+				job.closed = true;
+				clearTimeout(job.timer);
+				gen.jobs.delete(job);
+				child.stdout?.destroy(); child.stderr?.destroy();
+				if (!logDead) logStream!.end();
+				signal?.removeEventListener("abort", onAbort);
+				return true;
+			};
 
 			return new Promise((done, fail) => {
-				let timer: NodeJS.Timeout;
 				// After "exit" wait briefly for the pipes to drain; a background grandchild holding them must not hang the call.
 				child.once("exit", (code, sig) => {
-					clearTimeout(timer);
+					clearTimeout(job.timer);
 					setTimeout(() => {
-						child.stdout.destroy(); child.stderr.destroy();
-						jobs.delete(job);
-						if (!logDead) logStream.end();
-						signal?.removeEventListener("abort", onAbort);
+						if (!close()) return;
 						const exitCode = code ?? 128 + (sig ? osConstants.signals[sig] ?? 0 : 0);
 						if (background) return notify(code, sig);
 						if (signal?.aborted) return fail(new Error("aborted"));
 						done({ exitCode });
 					}, 150);
 				});
-				child.once("error", (err) => { clearTimeout(timer); jobs.delete(job); fail(err); });
+				// An error on a started child does not end the job: it stays in the kill and sweep set, and the exit path settles it.
+				child.on("error", () => {});
 
 				// At the deadline the call returns, with the output so far (already in Pi's accumulator) and a note.
-				timer = setTimeout(() => {
+				job.timer = setTimeout(() => {
 					background = true;
 					signal?.removeEventListener("abort", onAbort);
 					const secs = Math.round(deadlineMs / 1000);
@@ -134,8 +179,9 @@ export function softOperations(pi: ExtensionAPI, deadlineMs: number): BashOperat
 				}, deadlineMs);
 			});
 
-			// The job ended after the deadline: a notice that makes sense with no earlier context.
+			// The job ended after the deadline: a notice that makes sense with no earlier context. Only the generation that started the job hears it.
 			function notify(code: number | null, sig: NodeJS.Signals | null) {
+				if (!gen.live) return;
 				const secs = Math.round((Date.now() - startedAt) / 1000);
 				const how = sig ? `killed by signal ${sig}` : `exit code ${code}`;
 				const content =
@@ -159,14 +205,17 @@ export function installRunPolicy(pi: ExtensionAPI): void {
 	if (typeof createBashToolDefinition !== "function" || typeof pipkg.createLocalBashOperations !== "function" || typeof pipkg.getShellConfig !== "function")
 		throw new Error("this Pi does not expose its bash tool to extensions");
 	if (process.env.PI_RUN_POLICY !== "1") {
+		let current: Gen | undefined; // this instance's live generation
 		// Print and json modes keep stock bash: Pi exits when the agent stops there and would kill the job.
 		pi.on("session_start", (_event, ctx) => {
 			const mode = (ctx as { mode?: string }).mode;
 			if (mode !== "tui" && mode !== "rpc") return;
 			const deadlineMs = Number(process.env.PI_SOFTJOB_DEADLINE_S ?? 900) * 1000;
-			pi.registerTool(createBashToolDefinition(process.cwd(), { operations: softOperations(pi, deadlineMs) }));
+			current = { live: true, jobs: new Set() };
+			gens.add(current);
+			pi.registerTool(createBashToolDefinition(process.cwd(), { operations: softOperations(pi, deadlineMs, current) }));
 		});
-		pi.on("session_shutdown", killAll);
+		pi.on("session_shutdown", () => { retire(current); current = undefined; });
 		return;
 	}
 	const roots = (process.env.PI_RUN_WRITE_ROOTS ?? "").split(":").filter(Boolean).map((root) => resolve(root));
