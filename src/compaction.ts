@@ -31,6 +31,7 @@ import { ImageRecallInput, historyImage, historyAround } from "./history-image.j
 import { notify } from "./notify.js";
 import type { ServerCapacity } from "./server-capacity.js";
 import { applyHistoryTools, historyToolDeclarations, historyToolNames, stageHistoryTools } from "./history-tools.js";
+import { ACT_NOW, isActNowContent } from "./recovery-turn.js";
 
 const query = Type.String({ minLength: 1, maxLength: MAX_RECALL_QUERY_CHARACTERS });
 const entryId = Type.String({ minLength: 1, maxLength: MAX_RECALL_ENTRY_ID_CHARACTERS });
@@ -73,8 +74,7 @@ export const capStopNotice = (model: string, maxTokens: number, file: string) =>
     `pi-tuck: ${model} used its whole reply cap (maxTokens ${maxTokens.toLocaleString("en-US")}) while still thinking, before any answer or tool call. ` +
     `The cap is maxTokens for this model in ${file}. A lower thinking level, or a task that writes to files as it goes, usually helps more than a bigger cap. ` +
     "The unfinished response is saved in the session.";
-/** The follow-up turn sent after a reply that spent its whole output on thinking, with no text or tool call. */
-export const ACT_NOW = "pi-tuck automatic recovery for this reply only. The last reply exhausted its budget on thinking. Keep the current task and limits. Answer briefly or take the next permitted action.";
+export { ACT_NOW } from "./recovery-turn.js";
 /** The act-now request's reply cap: above the largest real reply seen on mac-studio (18.6k tokens in 476 replies), well under the 32k-65k caps
  * a thinking runaway fills. */
 export const ACT_NOW_MAX_TOKENS = 20_480;
@@ -85,9 +85,7 @@ export function actNowPayload(payload: unknown, effort: string | undefined): { p
     const messages = body?.messages;
     if (!Array.isArray(messages)) return undefined;
     const last = messages.at(-1) as { role?: unknown; content?: unknown } | undefined;
-    const text = typeof last?.content === "string" ? last.content
-        : Array.isArray(last?.content) ? last.content.map(part => (part as { type?: unknown; text?: unknown })?.type === "text" ? String((part as { text: unknown }).text) : "").join("") : undefined;
-    if (last?.role !== "user" || text !== ACT_NOW) return undefined;
+    if (last?.role !== "user" || !isActNowContent(last.content)) return undefined;
     const out: Record<string, unknown> = { ...body };
     let cap: number | undefined;
     for (const field of ["max_tokens", "max_completion_tokens"]) {
@@ -177,7 +175,8 @@ function modelsPath(): string {
     } catch { return "~/.pi/agent/models.json"; }
 }
 export const INCIDENT_HINT = "\npi-tuck: something went wrong - run /tuck-incident next to record it for a bug report.";
-/** The most a seed or an overflow raise may set the calibration factor to. A paired reply's own ratio is not bounded by it. */
+/** The most the legacy single factor or an overflow bound may set the calibration factor to. A paired reply's own ratio, live or restored from
+ * a receipt, is bounded only by the model window (see `Calibration.bound`). */
 export const CALIBRATION_CEILING = 1.5;
 /** How many recent paired replies (and overflow bounds, and the seed while it is among them) the calibration factor is the maximum of. */
 export const CALIBRATION_WINDOW = 32;
@@ -192,9 +191,10 @@ const savedProgressServer = (branch: readonly SessionEntry[], server: ProgressSe
 });
 /** Read the newest applicable calibration receipt on the branch for `key` ([provider, api, id]). A custom
  * observation for another identity is skipped. A compaction receipt for another or missing identity resets
- * the seed to [1]. A matching receipt supplies its recent ratios clamped to [0, CALIBRATION_CEILING],
- * or its legacy factor clamped to [1, CALIBRATION_CEILING]. Without a usable seed, start at [1]. */
-export function seedWindow(branch: readonly SessionEntry[], key: string): number[] {
+ * the seed to [1]. A matching receipt supplies its recent ratios clamped to [0, bound], where `bound` is the
+ * largest ratio a live pair may already have earned (the model window; default CALIBRATION_CEILING for a caller with no window),
+ * or its legacy factor clamped to [1, CALIBRATION_CEILING]. Without a usable seed, start at [1]. Every internal caller passes the bound. */
+export function seedWindow(branch: readonly SessionEntry[], key: string, bound: number = CALIBRATION_CEILING): number[] {
     for (let i = branch.length; i--;) {
         const entry = branch[i]!;
         const receipt = entry.type === "custom" && entry.customType === CALIBRATION_RECEIPT ? { settings: entry.data as Partial<Receipt["settings"]> | undefined }
@@ -206,7 +206,7 @@ export function seedWindow(branch: readonly SessionEntry[], key: string): number
             return [1];
         }
         if (Array.isArray(stored) && stored.length >= 1 && stored.length <= CALIBRATION_WINDOW && stored.every(n => typeof n === "number" && Number.isFinite(n)))
-            return stored.map(n => Math.min(Math.max(n, 0), CALIBRATION_CEILING));
+            return stored.map(n => Math.min(Math.max(n, 0), bound));
         if (typeof calibrationFactor === "number" && Number.isFinite(calibrationFactor)) return [Math.min(Math.max(calibrationFactor, 1), CALIBRATION_CEILING)];
         return [1];
     }
@@ -222,6 +222,9 @@ class Calibration {
     lastCeiling: number | null = null;
     estimatedTokens = 0;
     private seededIdentity = '';
+    /** The largest ratio a receipt may restore: the model window, which is what live learning allows (a pair's input is at most the window,
+     * so its ratio is too). Never below the ceiling. */
+    private bound(ctx: ExtensionContext) { const w = ctx.model?.contextWindow; return typeof w === "number" && Number.isFinite(w) && w > CALIBRATION_CEILING ? w : CALIBRATION_CEILING; }
     static key(ctx: ExtensionContext) { return ctx.model ? JSON.stringify([ctx.model.provider, ctx.model.api, ctx.model.id]) : ''; }
     select(ctx: ExtensionContext) { this.identity = Calibration.key(ctx); }
     needsSeed() { return this.seededIdentity !== this.identity; }
@@ -237,13 +240,14 @@ class Calibration {
         this.seededIdentity = this.identity;
         if (reason === 'tree' && !this.identity) return;
         const branch = ctx.sessionManager.getBranch();
-        this.ratios = seedWindow(branch, this.identity);
+        this.ratios = seedWindow(branch, this.identity, this.bound(ctx));
         this.factor = Math.max(1, ...this.ratios);
     }
     learn(value: number, ctx: ExtensionContext, append: (kind: string, data: unknown) => void) {
         this.ratios.push(value); if (this.ratios.length > CALIBRATION_WINDOW) this.ratios.shift(); this.factor = Math.max(1, ...this.ratios);
-        // D7: compare what a cold instance would seed, including the existing clamps.
-        if (!isDeepStrictEqual(seedWindow(ctx.sessionManager.getBranch(), this.identity), this.ratios.map(n => Math.min(Math.max(n, 0), CALIBRATION_CEILING))))
+        // D7: compare what a cold instance would seed, including the clamps (the same bound as on restore).
+        const bound = this.bound(ctx);
+        if (!isDeepStrictEqual(seedWindow(ctx.sessionManager.getBranch(), this.identity, bound), this.ratios.map(n => Math.min(Math.max(n, 0), bound))))
             append(CALIBRATION_RECEIPT, { calibrationIdentity: this.identity, calibrationWindow: [...this.ratios] });
     }
 }
@@ -347,7 +351,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         ctx.ui.notify(JSON.stringify(recorder.status()), "info");
     } });
     pi.on("session_compact", (_event, ctx) => observe(ctx));
-    pi.on("session_shutdown", () => { recorder.stop("session-shutdown"); });
+    // The session ends here: no cold-cut attempt, mark or sample of it reaches a later one. A cut already pending stays with the run, whose
+    // settle still reconciles it with storage.
+    pi.on("session_shutdown", () => { recorder.stop("session-shutdown"); retireCold(); });
     pi.registerCommand("tuck", { description: "pi-tuck's state in this session: version, cuts, cut point, search", handler: async (_args, ctx) => {
         ctx.ui.notify(statusText({ version: LOADED_VERSION, active: active(), compaction: stateFor(ctx), branch: ctx.sessionManager.getBranch(), cutAt: options.cutAt, cacheSensitive: preservePrefix(ctx), pending: view(ctx).pending, cutPoint: cutPoint(ctx), trigger: activeTrigger(ctx), hitShare: hitShare(ctx.sessionManager.getBranch()), coldCut: lastCutWasCold(ctx.sessionManager.getBranch()), serverWindow: capacity?.describe(ctx.model) }), "info");
     } });
@@ -376,6 +382,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (stateFor(ctx).kind === "active") return false;
         resetRun();
         lengthStop = undefined;
+        coldCandidate = undefined; // a cold-cache cut armed while on must not fire after the switch (declared below; read only when called)
         return true;
     };
     const promptRefusal = () => new Refusal("Prompt check failed: the whole starting prompt cannot fit after cutting to the band and room, shrinking the summary and clipping fresh results. Shorten the prompt or choose a model with a larger context window, then retry");
@@ -391,7 +398,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (run) run.rejectedBudget = undefined;
     });
     const contextWindow = (ctx: ExtensionContext) => ctx.model?.contextWindow ?? 0;
-    // The factor is max(1, the last CALIBRATION_WINDOW paired ratios, overflow bounds and seed): it rises at once and a stale high ratio ages out.
+    // The factor is max(1, the last CALIBRATION_WINDOW paired ratios, overflow bounds and seed): it rises at once and a stale high ratio ages out. A restart restores the same ratios, bounded by the model window as a live pair is; only the legacy single factor and overflow bounds stay at CALIBRATION_CEILING.
     const learn = (value: number, ctx: ExtensionContext) => calibration.learn(value, ctx, (kind, data) => pi.appendEntry(kind, data));
     const corrected = (tokens: number, ctx: ExtensionContext) => { identityFor(ctx); return Math.ceil(tokens * calibration.factor); };
     const observeBudget = (rawTokens: number, ctx: ExtensionContext) => {
@@ -405,8 +412,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
         if (coldReport) {
+            // A server mark seen while compaction is off or the host inactive is discarded: the wrapper is inert then, and writes nothing.
             const server = coldReport; coldReport = undefined;
-            if (!savedProgressServer(ctx.sessionManager.getBranch(), server)) pi.appendEntry(COLD_SERVER_ENTRY, server);
+            if (!(standDown(ctx) || !active()) && !savedProgressServer(ctx.sessionManager.getBranch(), server)) pi.appendEntry(COLD_SERVER_ENTRY, server);
         }
         if (standDown(ctx)) return;
         const responseMessage = event.message;
@@ -458,11 +466,15 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     let ownCap: number | undefined;
     const providerPayload = async (event: { payload: unknown }, ctx: ExtensionContext) => {
         ownCap = undefined;
+        // Standing down, or the host inactive: the ordinary request goes out unchanged, and nothing waits on the model check.
+        if (standDown(ctx) || !active()) return undefined;
         const model = ctx.model;
         if (model?.api !== "openai-completions") return undefined;
         const body = event.payload as Record<string, unknown> | null;
         if (body && typeof body === "object" && body.continue_final_message !== undefined) return undefined;
         await pendingCheck;
+        // The setting can flip while the check is pending.
+        if (standDown(ctx) || !active()) return undefined;
         const efforts = serverEfforts.get(`${model.provider}/${model.id}`);
         if (actNowPayload(event.payload, undefined) && isRecovery(ctx.sessionManager.getBranch().findLast(e => e.type === "custom_message" || e.type === "message" && e.message.role !== "system"))) {
             const rewritten = actNowPayload(event.payload, lowestEffort(efforts))!;
@@ -478,9 +490,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // A verified Ollama window's max_tokens translation happens at the provider boundary (server-capacity.ts), where the request's base is known.
     pi.on("before_provider_request", providerPayload);
     // The act-now turn is pi-tuck's own, not the operator's: it grants no retry.
-    pi.on("message_start", (event, ctx) => { if (event.message.role === "user") rearmLengthRetry(ctx); });
+    pi.on("message_start", (event, ctx) => { if (standDown(ctx) || !active()) return; if (event.message.role === "user") rearmLengthRetry(ctx); });
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
+        if (standDown(ctx) || !active()) { lengthStop = undefined; return; } // off or inactive: no re-arm, no length stop recorded, no stale one kept
         if (event.message.stopReason !== "error" && event.message.stopReason !== "length") rearmLengthRetry(ctx);
         lengthStop = event.message.stopReason === "length" ? {
             kind: event.message.content && thinkingOnlyLength(event.message) ? "thinking" : "output",
@@ -864,7 +877,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (!header || (event.reason === "new" && !header.parentSession)) return;
         pi.appendEntry(LINEAGE_TYPE, { headerId: header.id, inherited: ctx.sessionManager.getBranch().some(isCountedMessageEntry) });
     });
-    pi.on("session_start", (_event, ctx) => { cliAllowsRecall = pi.getAllTools().some(tool => tool.name === "tuck_recall"); capacity?.resetSession(ctx); resetRun(true); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
+    pi.on("session_start", (_event, ctx) => { cliAllowsRecall = pi.getAllTools().some(tool => tool.name === "tuck_recall"); capacity?.resetSession(ctx); resetRun(true); retireCold(); recorder.stop("session-transition"); proposalId = undefined; calibration.reseed(ctx, "session"); });
     const historyToolsEnabled = (ctx: ExtensionContext) => stateFor(ctx).kind === "active" && view(ctx).hasTuckCut;
     // Host exclusion removes tuck_recall from the registered tools
     // (pi.getAllTools), so availability is extension state AND registration:
@@ -1216,7 +1229,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // request keeps the raised reply room) and queue one act-now turn, if that request fits as it stands. Otherwise the notice stands.
     const actNow = (event: TurnEndEvent, ctx: ExtensionContext, result: { entries: readonly SessionBoundaryDraft[] } | undefined) => {
         // Queued operator input already becomes the next turn; an act-now behind it would arrive after an answer and misstate the stall.
-        if (event.context.pendingMessages.length > 0 || actNowsInARow(ctx.sessionManager.getBranch()) >= ACT_NOW_LIMIT || !ctx.model) return undefined;
+        if (event.context.pendingMessages.length > 0 /* anything queued, deliberately not the predicate */ || actNowsInARow(ctx.sessionManager.getBranch()) >= ACT_NOW_LIMIT || !ctx.model) return undefined;
         const edit: SessionBoundaryDraft = { type: "context_edit", targetId: event.messageEntryId, replacement: null };
         // The cap path returns before taking a pending cut: preview it in place, and take it only if the turn is queued.
         const untaken = !result || result.entries === event.entries;
@@ -1345,7 +1358,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             // A reply with nothing to act on would end the run. Leave it out of the context and send the same request once more: no added words,
             // no effort change. A second such reply in the same streak ends the run as Pi would.
             if (noActionReply(event.message) && event.outcome === "completed" && !ctx.signal?.aborted &&
-                event.context.pendingMessages.length === 0 && settingsFor().getCompactionSettings(ctx.model).enabled &&
+                event.context.pendingMessages.length === 0 /* anything queued, deliberately not the predicate */ && settingsFor().getCompactionSettings(ctx.model).enabled &&
                 firstNoActionInStreak(ctx.sessionManager.getBranch(), event.messageEntryId)) {
                 const entries: SessionBoundaryDraft[] = [...(atBoundary(event, ctx, "run-end", false)?.entries ?? event.entries),
                     { type: "context_edit", targetId: event.messageEntryId, replacement: null }];
@@ -1473,52 +1486,114 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         if (decision.kind !== "cut") return { messages };
         return { messages: commit(decision, native, "tool-loop"), native };
     };
-    // Cold-cache cut (cold-cut.ts). context_with_system arms one request: the next stream call that carries exactly that request may be
-    // cut when its server reports a cold start. One shot: an unmatched call (a cache warmer, a continuation) disarms it.
-    let coldCandidate: { ctx: ExtensionContext; messages: Messages; tokens: number; key: string; length: number; last: string } | undefined;
+    // Cold-cache cut (cold-cut.ts). context_with_system arms one request: the next stream call that carries exactly that request, for this
+    // session, run, branch leaf and route, may be cut when its server reports a cold start. One shot: an unmatched call (a cache warmer, a
+    // continuation) disarms it. Each request has its own generation, so an older request's late callbacks cannot touch a newer one's state.
+    type ColdCandidate = { ctx: ExtensionContext; messages: Messages; tokens: number; route: { provider: string; id: string; api: string; baseUrl?: string };
+        session: string; leaf: string | null; run: Run; generation: number; snapshot: ReturnType<typeof convertToLlm>; sample: typeof calibration.pending };
+    let coldCandidate: ColdCandidate | undefined, coldGeneration = 0;
     // A model whose server sent a progress report: recorded once on the branch at the next message end, so a resumed branch arms its
     // first request (the likeliest cold one) instead of waiting for the mark.
     let coldReport: ProgressServer | undefined;
+    // Ends every cold-cut attempt in flight (its generation), the candidate not yet armed, the server mark not yet recorded and the sample.
+    function retireCold() { coldCandidate = undefined; coldGeneration++; coldReport = undefined; calibration.pending = undefined; }
     const coldEligible = (ctx: ExtensionContext) => {
         if (options.cutAt !== undefined || options.requestReserve || !ctx.model || ctx.model.api !== "openai-completions") return false;
         if (run?.phase !== "admitted" || view(ctx).pending || !settingsFor().getCompactionSettings(ctx.model).enabled) return false;
         const branch = ctx.sessionManager.getBranch(), share = hitShare(branch);
         return share !== undefined && share >= COLD_HIT_SHARE && warmSinceColdCut(branch);
     };
-    const coldArm = (model: { provider: string; api: string; id: string }, context: TranscriptContext): ColdArm | undefined => {
+    const coldArm = (model: { provider: string; api: string; id: string; baseUrl?: string }, context: TranscriptContext, sessionId?: string): ColdArm | undefined => {
         const candidate = coldCandidate; coldCandidate = undefined;
-        if (!candidate || candidate.key !== `${model.provider}/${model.id}` || context.messages.length !== candidate.length ||
-            JSON.stringify(context.messages.at(-1)) !== candidate.last) return undefined;
+        if (!candidate || sessionId === undefined || sessionId !== candidate.session) return undefined;
+        const { ctx, route } = candidate;
+        if (model.provider !== route.provider || model.id !== route.id || model.api !== route.api || model.baseUrl !== route.baseUrl) return undefined;
+        // The attempt belongs to this request only: compaction still on, the same run admitted with nothing pending, no newer request, the
+        // same branch leaf.
+        const current = () => !standDown(ctx) && active() && !failure() && run === candidate.run && run.phase === "admitted" && !view(ctx).pending &&
+            coldGeneration === candidate.generation && ctx.sessionManager.getLeafId() === candidate.leaf;
+        if (!current() || !isDeepStrictEqual(context.messages, candidate.snapshot)) return undefined;
+        // Only this request's own calibration sample: a newer request's is another object.
+        const dropSample = () => { if (calibration.pending === candidate.sample) calibration.pending = undefined; };
         const server: ProgressServer = { provider: model.provider, api: model.api, id: model.id };
-        const saved = savedProgressServer(candidate.ctx.sessionManager.getBranch(), server);
-        return { saved, report: () => { if (!saved) coldReport = server; }, decide: ({ total, cache }) => coldCut(candidate, total, cache) };
+        const saved = savedProgressServer(ctx.sessionManager.getBranch(), server);
+        let plan: ColdPlan | undefined, accepted = false;
+        return {
+            saved, live: current,
+            report: () => { if (current() && !saved) coldReport = server; },
+            mark: () => { if (current()) coldReport ??= server; },
+            skip: dropSample,
+            decide: ({ total, cache }) => {
+                if (plan || !current()) return undefined;
+                plan = coldPlan(candidate, total, cache);
+                if (plan) dropSample();
+                return plan?.request;
+            },
+            accept: () => {
+                if (!plan || accepted || !current() || candidate.run.pendingBoundaryReceipts.length) return false;
+                accepted = true;
+                return coldPublish(candidate, plan);
+            },
+        };
     };
-    // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report.
-    const coldMark = (model: { provider: string; api: string; id: string }) => { coldReport ??= { provider: model.provider, api: model.api, id: model.id }; };
+    // The mark (llama-server timings) was seen: record the server at this reply's end, like a first progress report. Bound when the stream
+    // is created to that request's generation: a late callback after a newer request or a session change (retireCold) records nothing.
+    const coldMark = () => {
+        const generation = coldGeneration;
+        return (model: { provider: string; api: string; id: string }) => {
+            if (coldGeneration === generation) coldReport ??= { provider: model.provider, api: model.api, id: model.id };
+        };
+    };
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
-    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (cold-cut.ts). On a free model W is 0.
-    const coldCut = (candidate: NonNullable<typeof coldCandidate>, total: number, cache: number): TranscriptContext | undefined => {
+    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (cold-cut.ts). On a free model W is 0. The plan is
+    // private: nothing is installed until the cut request's server answers (coldPublish).
+    type ColdPlan = { install: () => Messages; cutTokens: number; sent: ReturnType<typeof convertToLlm>; request: TranscriptContext };
+    const coldPlan = (candidate: ColdCandidate, total: number, cache: number): ColdPlan | undefined => {
         const { ctx, messages, tokens } = candidate;
-        if (standDown(ctx) || !active() || failure() || run?.phase !== "admitted" || view(ctx).pending) return undefined;
         const inputs = coldInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
         const charge = inputs.rereads + (price === undefined ? 0 : coldRework(inputs, price));
         if (!(cold > charge) || !(total >= COLD_FLOOR_SHARE * normalLine(ctx))) return undefined;
         const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
-        const decision = decide(room, band, true);
-        const kept = decision.kind === "cut" ? corrected(reducedTokens(project(decision)), ctx) : Infinity;
-        if (decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
-            run.prompt && !carriesPrompt(project(decision), run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
-            restoreClips(previousClips);
-            return undefined;
+        try {
+            const decision = decide(room, band, true);
+            const request = decision.kind === "cut" ? project(decision) : undefined;
+            const kept = request ? corrected(reducedTokens(request), ctx) : Infinity;
+            if (!request || decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
+                run?.prompt && !carriesPrompt(request, run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
+                restoreClips(previousClips);
+                return undefined;
+            }
+            assertNativeToolRounds(request);
+            const cutTokens = reducedTokens(request);
+            observeBudget(cutTokens, ctx);
+            const sent = convertToLlm(request);
+            return { install: () => commit(decision, false, COLD_CUT_REASON), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
+        } catch (error) { restoreClips(previousClips); throw error; }
+    };
+    // The cut request's server answered: install the plan as the pending cut atBoundary saves, if what it installs is the request that was
+    // sent. Otherwise nothing of it survives (no pending cut, clips, history tools or receipt draft), and the run fails as an ordinary
+    // planning fault: nothing reached the session file.
+    // The summary message's timestamp is when its entry was made (planned, then installed); it is not part of the request.
+    const untimed = (messages: ReturnType<typeof convertToLlm>) => messages.map(({ timestamp: _, ...message }) => message);
+    const coldPublish = (candidate: ColdCandidate, plan: ColdPlan) => {
+        const { ctx } = candidate, recall = pi.getActiveTools().includes("tuck_recall"), proposal = proposalId;
+        let installed: Messages;
+        try {
+            installed = plan.install();
+            if (!isDeepStrictEqual(untimed(convertToLlm(installed)), untimed(plan.sent))) throw new Error("the installed cut is not the request that was sent");
+        } catch (error) {
+            // Put back only what pi-tuck owns, the recall tool as it was before the install, so nothing of the cut stays active; any other
+            // tool change (the host's, during the failure report) stays as made. Then fail() clears the run (its clips included) and ends
+            // it; it reports the failure even when this cleanup throws.
+            proposalId = proposal;
+            const fault = new Error(`cold-cache cut not installed: ${error instanceof Error ? error.message : String(error)}`);
+            try { applyHistoryTools(pi, recall); } finally { fail(fault, ctx); }
+            throw fault;
         }
-        const cut = commit(decision, false, COLD_CUT_REASON);
-        assertNativeToolRounds(cut);
-        const cutTokens = reducedTokens(cut);
-        observeBudget(cutTokens, ctx);
-        calibration.estimatedTokens = corrected(cutTokens, ctx);
-        const llm = convertToLlm(cut);
-        calibration.pending = cutTokens > 0 && Number.isSafeInteger(cutTokens) ? { identity: identityFor(ctx), tokens: cutTokens, messages: cut, snapshot: structuredClone(llm) } : undefined;
-        return normalizeContext({ messages: llm });
+        calibration.estimatedTokens = corrected(plan.cutTokens, ctx);
+        calibration.pending = plan.cutTokens > 0 && Number.isSafeInteger(plan.cutTokens)
+            ? { identity: identityFor(ctx), tokens: plan.cutTokens, messages: installed, snapshot: structuredClone(convertToLlm(installed)) } : undefined;
+        return true;
     };
     pi.on("context", (event, ctx) => {
         try {
@@ -1578,7 +1653,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             run.rejectedBudget = undefined;
         }
         calibration.pending = undefined;
-        coldCandidate = undefined;
+        coldCandidate = undefined; coldGeneration++;
 		try {
 			if (!active()) return;
 			access();
@@ -1629,9 +1704,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             if (tokens > 0 && Number.isSafeInteger(tokens)) calibration.pending = {
                 identity: identityFor(ctx), tokens, messages, snapshot: structuredClone(convertToLlm(messages)),
             };
-            if (!wouldRefuse && !native && coldEligible(ctx)) {
-                const last = calibration.pending?.snapshot.at(-1) ?? convertToLlm(messages.slice(-1))[0];
-                coldCandidate = { ctx, messages, tokens, key: `${ctx.model.provider}/${ctx.model.id}`, length: calibration.pending?.snapshot.length ?? convertToLlm(messages).length, last: JSON.stringify(last) };
+            if (!wouldRefuse && !native && run && coldEligible(ctx)) {
+                const { provider, id, api, baseUrl } = ctx.model, sample = calibration.pending;
+                coldCandidate = { ctx, messages, tokens, route: { provider, id, api, baseUrl }, session: ctx.sessionManager.getSessionId(),
+                    leaf: ctx.sessionManager.getLeafId(), run, generation: coldGeneration, snapshot: sample?.snapshot ?? structuredClone(convertToLlm(messages)), sample };
             }
             if (messages !== event.messages) return { messages };
 
