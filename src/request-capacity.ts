@@ -100,17 +100,29 @@ export function requestReplyFloor(branch: readonly SessionEntry[], reserve: numb
     return Math.min(limit, Math.ceil(largest));
 }
 
+/** A length stop counts as room-caused only when the reply used at least this share of the room the window left for it:
+ * output >= ROOM_CAUSED_FRACTION x (window - margin - prompt), with prompt the reply's own usage. A stop below the share
+ * was bounded by an output cap, and the raise cannot help it. */
+export const ROOM_CAUSED_FRACTION = 0.9;
+
 /** Reply room after a length stop on this branch (1.7.0): twice the largest stopped output of this model, bounded by its maxTokens instead of
  * the reserve, and by half of what Pi can give a request (so a small window keeps room for the conversation). Undefined with no length stop:
- * then nothing changes. Read from the branch only; nothing carries across sessions. */
+ * then nothing changes. Read from the branch only; nothing carries across sessions. Only a room-caused stop counts (see ROOM_CAUSED_FRACTION):
+ * a stop at an output cap, or a reply without usage, does not raise. */
 export function stoppedReplyRoom(branch: readonly SessionEntry[], model: ReplyModel, window: number, margin: number): number | undefined {
     let largest = 0;
     for (const entry of branch) {
         if (entry.type !== 'message' || entry.message.role !== 'assistant') continue;
         const message = entry.message;
         if (message.stopReason !== 'length' || message.model !== model.id || message.provider !== model.provider || message.api !== model.api) continue;
-        const output = message.usage?.output;
-        if (typeof output === 'number' && Number.isFinite(output) && output > largest) largest = output;
+        const usage = message.usage;
+        const output = usage?.output;
+        if (typeof output !== 'number' || !Number.isFinite(output) || output <= 0) continue;
+        // Without the reply's own usage the cause cannot be observed: it does not count.
+        if (!usage || ![usage.input, usage.cacheRead, usage.cacheWrite].every(v => typeof v === 'number' && Number.isFinite(v))) continue;
+        const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+        if (output < ROOM_CAUSED_FRACTION * (window - margin - prompt)) continue;
+        if (output > largest) largest = output;
     }
     if (largest <= 0) return undefined;
     const raised = Math.ceil(2 * largest), cap = model.maxTokens > 0 ? model.maxTokens : raised;
