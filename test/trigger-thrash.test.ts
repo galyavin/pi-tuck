@@ -66,7 +66,7 @@ test('thrashing after a length stop: the cap keeps 1.7.0\'s raised reply room', 
  const capped = WINDOW - margin - raised - MARGIN, floorOnly = WINDOW - margin - output - MARGIN;
  expect(capped).toBeGreaterThan(BAND + 1);
  for (const [complete, cuts] of [[capped - 1, 0], [capped + 1, 1]] as const) {
-  const r = await scenario({ ...small, thrash: { lengthStopOutput: output }, keepRecent: 60_000, complete });
+  const r = await scenario({ ...small, thrash: { lengthStopOutput: output, lengthStopInput: WINDOW - margin - output }, keepRecent: 60_000, complete });
   expect(r.faults, r.probe).toEqual([]);
   expect(r.cuts, r.probe).toBe(cuts);
  }

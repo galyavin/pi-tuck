@@ -59,7 +59,7 @@ export interface Options {
  missingWindow?: boolean;
  /** Open with a thrashing branch: a read, a cut, and the same unchanged read again soon after it. With `lengthStopOutput`, a reply of that
   * many output tokens then stops at its length limit. */
- thrash?: { lengthStopOutput?: number };
+ thrash?: { lengthStopOutput?: number; lengthStopInput?: number };
  /** Open with a cut, then `replies` replies whose recorded prompts start at `kept` tokens and grow by `growth` each: the cold-cache charge's inputs. */
  growth?: { firstCut?: boolean; kept: number; growth: number; replies: number; cached?: boolean; output?: number };
  /** Alias of `growth`, kept so tests written against the old lean-line fixture still seed the same inputs. */
@@ -453,7 +453,7 @@ export async function harness(options: Options) {
    manager.appendCompaction(serializeTranscript([{ kind: 'omission', reason: 'Earlier work, summarized.' }]) + DIALOGUE_SUFFIX, '', 1000, { compactor: 'pi-tuck', version: 2, adapter: 'standalone', keptUserTurns: 0 }, true);
    read('thrash-2');
    const reply = replyOf([{ type: 'text', text: 'Read it again.' }], options.thrash.lengthStopOutput ? 'length' : 'stop');
-   if (options.thrash.lengthStopOutput) reply.usage.output = reply.usage.totalTokens = options.thrash.lengthStopOutput;
+   if (options.thrash.lengthStopOutput) { reply.usage.output = options.thrash.lengthStopOutput; if (options.thrash.lengthStopInput !== undefined) reply.usage.input = options.thrash.lengthStopInput; reply.usage.totalTokens = reply.usage.input + reply.usage.output; }
    manager.appendMessage(reply);
   }
   const seed = options.growth ?? options.lean;

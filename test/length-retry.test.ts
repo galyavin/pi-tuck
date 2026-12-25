@@ -130,13 +130,13 @@ test('/tuck counts retry receipts on the current branch', () => {
 test('act-now: two in a row at most, then the notice; a reply that is not a stall re-arms it', async () => {
  const wire: { messages: { role: string; stopReason?: string; content: unknown }[] }[] = [];
  const h = await harness({ at: 'prompt', complete: 0, noHistory: true, noOpening: true, host: 200, systemTokens: 800,
-  limits: { contextWindow: 65_536, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
+  limits: { contextWindow: 65_536, maxTokens: 16_384 }, reserveTokens: 16_384, piRequestPath: true,
   compaction: { requestReserve: undefined }, thinkingOnlyLength: n => [1, 2, 3, 5].includes(n), replyTokens: () => 2_000,
   onWire: context => wire.push(structuredClone(context as never)) });
  try {
   await h.session.prompt('Initial task');
   expect(h.state.answers.map(a => a.stopReason)).toEqual(['length', 'length', 'length']);
-  expect(h.notices).toEqual([capStopNotice('openai-codex/gpt-6.1-sol', 32_768, '~/.pi/agent/models.json')]);
+  expect(h.notices).toEqual([capStopNotice('openai-codex/gpt-6.1-sol', 16_384, '~/.pi/agent/models.json')]);
   const text = (m: { content: unknown }) => typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
   for (const request of wire.slice(1, 3)) {
    expect(text(request.messages.at(-1)!)).toContain(ACT_NOW);
@@ -177,7 +177,7 @@ test('act-now: none when the operator queued input during the stalled reply', as
  const wire: { messages: { role: string; content: unknown }[] }[] = [];
  let queued = false;
  const h = await harness({ at: 'prompt', complete: 0, noHistory: true, noOpening: true, host: 200, systemTokens: 800,
-  limits: { contextWindow: 65_536, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
+  limits: { contextWindow: 65_536, maxTokens: 16_384 }, reserveTokens: 16_384, piRequestPath: true,
   compaction: { requestReserve: undefined }, thinkingOnlyLength: n => n === 1, replyTokens: () => 2_000,
   onWire: context => { wire.push(structuredClone(context as never)); if (!queued) { queued = true; void h.session.followUp('Are you stuck?'); } } });
  try {
