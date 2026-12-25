@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.21.0]
+
+### Added
+
+- The summary now carries the agent's newest report across one trim, whole. The room for reports is limited, and older reports give way to newer ones.
+
 ## [1.20.0]
 
 ### Added
