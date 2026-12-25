@@ -26,7 +26,7 @@ async function runScenario(s: Scenario) {
 	const m = { api: 'openai-completions', provider: 'local', id: 'test' } as any;
 	let calls = 0, selected = false;
 	const first = createAssistantMessageEventStream();
-	const stream = coldCutStream((model, ctx, opt) => {
+	const stream = coldCutStream((model, ctx, opt: any) => {
 		if (++calls === 1) {
 			opt.signal.addEventListener('abort', () => {
 				setTimeout(() => {
