@@ -318,10 +318,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     const view = (ctx: ExtensionContext) => (run?.cut ?? liveCut).view(ctx);
     // Pi applies a planned cut from the pending view, after our context handler: render the summary from the draft's own
     // facts with the actual permission at plan time, so the shipped summary is exactly what pricing measured.
-    const renderDraftSummary = <C extends { summary: string; tokensBefore?: number; details?: unknown }>(compaction: C, ctx: ExtensionContext): C => {
+    const renderDraftSummary = <C extends { summary: string; tokensBefore?: number; details?: unknown }>(compaction: C, ctx: ExtensionContext, lookupOverride?: boolean): C => {
         const typedActions = (compaction.details as { typedActions?: string } | undefined)?.typedActions;
         if (!typedActions) return compaction;
-        const rendered = projectedMessages([{ role: "compactionSummary", summary: compaction.summary, tokensBefore: compaction.tokensBefore ?? 0, timestamp: 0 } as Messages[number]], ctx, options.recallPolicy, true, lookupAvailable(ctx), typedActions)[0];
+        const rendered = projectedMessages([{ role: "compactionSummary", summary: compaction.summary, tokensBefore: compaction.tokensBefore ?? 0, timestamp: 0 } as Messages[number]], ctx, options.recallPolicy, true, lookupOverride ?? lookupAvailable(ctx), typedActions)[0];
         return rendered?.role === "compactionSummary" ? { ...compaction, summary: rendered.summary } : compaction;
     };
     const liveCut = new PendingCut();
@@ -1383,8 +1383,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             }
         }
     });
-    const projectContext = (messages: Messages, ctx: ExtensionContext, enabled = historyToolsEnabled(ctx)) =>
-        recoveryHistory(asSent(projectedMessages(messages, ctx, options.recallPolicy, true, lookupAvailable(ctx)), clips()));
+    const projectContext = (messages: Messages, ctx: ExtensionContext, enabled = historyToolsEnabled(ctx), lookupOverride?: boolean, explicitFactsStore?: string) =>
+        recoveryHistory(asSent(projectedMessages(messages, ctx, options.recallPolicy, true, lookupOverride ?? lookupAvailable(ctx), explicitFactsStore), clips()));
     // Replace only the saved conversation, preserving other handlers' surrounding messages. At the final guard the saved side is already
     // projected. Replay system state as Pi does after a changed `context` result, so interleaved prompt/tool updates survive the cut too.
     const cutRequest = (messages: Messages, ctx: ExtensionContext, saved = ctx.sessionManager.buildSessionProjection().messages,
@@ -1438,9 +1438,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             return historyToolDeclarations(cutRequest(messages, ctx, source, projected),
                 toolShapes(historyToolNames(pi, pi.getActiveTools(), !inertGuidance)), !inertGuidance);
         };
-        const project = (candidate: Decision<CutPlan>) => candidate.kind !== "cut" ? messages : inertGuidance
+        const project = (candidate: Decision<CutPlan>, lookupOverride?: boolean) => candidate.kind !== "cut" ? messages : inertGuidance
             ? render(candidate.plan.messages, candidate.plan)
-            : historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(candidate.plan.messages, ctx, true)),
+            : historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(candidate.plan.messages, ctx, true, lookupOverride, factsOf(candidate.plan))),
                 toolShapes(historyToolNames(pi, pi.getActiveTools(), true)), true);
         const total = (candidate: Decision<CutPlan>) => (candidate.kind === "cut" ? candidate.plan.after : before) + mandatory;
         const reducedTokens = (request: Messages) => requestSystemPart(ctx.getSystemPrompt(), pi.getActiveTools(), request, ctx.getSystemPrompt()) + conversationTokens(request);
@@ -1450,18 +1450,19 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const reduced = reducedTokens(request);
             return fits(reduced, hardLine, ctx) && (Boolean(options.requestReserve) || corrected(reduced, ctx) <= room || requestClamp(request, ctx).leavesFloor);
         };
-        const commit = (decision: Extract<Decision<CutPlan>, { kind: "cut" }>, native: boolean, reason: string): Messages => {
+        const commit = (decision: Extract<Decision<CutPlan>, { kind: "cut" }>, native: boolean, reason: string, lookupOverride?: boolean): Messages => {
             const compaction = captureDraft({ ...decision.plan.compaction, tokensBefore: before }, ctx, decision.plan.reserve, reason, before, true, false, previousSummary,
                 { response, host: conversationTokens(hostMessages(ctx)), mandatory, target: decision.target, margin: room - band });
-            run!.cut.plan({ type: "compaction", ...renderDraftSummary(compaction, ctx), tokensBefore: before }, ctx);
+            run!.cut.plan({ type: "compaction", ...renderDraftSummary(compaction, ctx, lookupOverride), tokensBefore: before }, ctx);
             run!.nativeFloorPending = native;
             if (inertGuidance) {
                 run!.inertRequest = decision.plan.requestSummary;
                 return render(view(ctx).session.buildSessionProjection().messages, decision.plan);
             }
             syncHistoryTools(ctx);
-            return historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(view(ctx).session.buildSessionProjection().messages, ctx)),
+            const committed = historyToolDeclarations(cutRequest(messages, ctx, source, projectContext(view(ctx).session.buildSessionProjection().messages, ctx, undefined, lookupOverride)),
                 toolShapes(pi.getActiveTools()), true);
+            return committed;
         };
         return { room, hardLine, band, previousClips, decide, project, total, accepts, reducedTokens, commit };
     };
@@ -1556,7 +1557,10 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
         try {
             const decision = decide(room, band, true);
-            const request = decision.kind === "cut" ? project(decision) : undefined;
+            // Capture the lookup availability the plan renders with: install renders with the same value, so what is
+            // installed is byte for byte what the server received, not a re-render from live state.
+            const lookup = lookupAvailable(ctx);
+            const request = decision.kind === "cut" ? project(decision, lookup) : undefined;
             const kept = request ? corrected(reducedTokens(request), ctx) : Infinity;
             if (!request || decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
                 run?.prompt && !carriesPrompt(request, run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
@@ -1567,7 +1571,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const cutTokens = reducedTokens(request);
             observeBudget(cutTokens, ctx);
             const sent = convertToLlm(request);
-            return { install: () => commit(decision, false, COLD_CUT_REASON), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
+            return { install: () => commit(decision, false, COLD_CUT_REASON, lookup), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
         } catch (error) { restoreClips(previousClips); throw error; }
     };
     // The cut request's server answered: install the plan as the pending cut atBoundary saves, if what it installs is the request that was
@@ -1580,11 +1584,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         let installed: Messages;
         try {
             installed = plan.install();
-            // The summary's lookup-availability wording is rendered from live state: true when the plan is made on a warm
-            // branch, false while the cut is pending at install. Normalize just that phrase; everything else must match.
-            const normText = (value: unknown): unknown => typeof value === "string" ? value.replaceAll("history lookup is unavailable in this request.", "LOOKUP-AVAILABILITY").replaceAll("read originals with tuck_recall.", "LOOKUP-AVAILABILITY").replaceAll('(output: tuck_recall {"index":', '(output: SOURCE {"index":').replaceAll('(output: source {"index":', '(output: SOURCE {"index":').replaceAll('(tuck_recall {"index":', '(SOURCE {"index":').replaceAll('(source {"index":', '(SOURCE {"index":') : Array.isArray(value) ? value.map(normText) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normText(v)])) : value;
-            const norm = (messages: ReturnType<typeof convertToLlm>) => untimed(messages).map(m => ({ ...m, content: normText(m.content) }));
-            if (!isDeepStrictEqual(norm(convertToLlm(installed)), norm(plan.sent))) throw new Error("the installed cut is not the request that was sent");
+            if (!isDeepStrictEqual(untimed(convertToLlm(installed)), untimed(plan.sent))) throw new Error("the installed cut is not the request that was sent");
         } catch (error) {
             // Put back only what pi-tuck owns, the recall tool as it was before the install, so nothing of the cut stays active; any other
             // tool change (the host's, during the failure report) stays as made. Then fail() clears the run (its clips included) and ends
