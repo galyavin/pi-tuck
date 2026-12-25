@@ -1,0 +1,64 @@
+diff --git c/src/run-policy.ts w/src/run-policy.ts
+index f80cd582..3a248d07 100644
+--- c/src/run-policy.ts
++++ w/src/run-policy.ts
+@@ -92,8 +92,15 @@ function tailLines(file: string, count: number, maxChars: number): string {
+ }
+ 
+ // Operations for the bash tool: same as Pi's local shell, plus stdin from /dev/null, its own process group, a log file and the soft deadline.
++// A new live session generation. installRunPolicy retires it at session_shutdown; tests that drive
++// softOperations directly own the generation they make.
++export function makeGeneration(): Gen {
++	const gen: Gen = { live: true, jobs: new Set() };
++	gens.add(gen);
++	return gen;
++}
+ // Bound to one session generation: its jobs belong to it, and its notices go out only while it is live.
+-function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOperations {
++export function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOperations {
+ 	const stock = pipkg.createLocalBashOperations();
+ 	return {
+ 		exec(command, cwd, opts) {
+@@ -106,10 +113,12 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOpe
+ 			const dir = `${process.env.TMPDIR || tmpdir()}/pi-softjob`;
+ 			const log = `${dir}/${process.pid}-${++jobCount}.log`;
+ 			let logStream: ReturnType<typeof createWriteStream> | undefined;
+-			let logDead = false; // a log that cannot be written is dropped once; the job goes on
++			// A full temp folder makes the log stream error. Without a handler that error is uncaught and ends Pi;
++			// once the log is dead, keep the command running and deliver its output to the agent, and say so honestly.
++			let logDead = false;
++			try { mkdirSync(dir, { recursive: true }); } catch { /* the log stream reports it */ }
+ 			let child: ReturnType<typeof spawn>;
+ 			try {
+-				mkdirSync(dir, { recursive: true });
+ 				logStream = createWriteStream(log);
+ 				logStream.on("error", () => { logDead = true; });
+ 				child = spawn(shell.shell, [...shell.args, command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+@@ -171,7 +180,7 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOpe
+ 					const secs = Math.round(deadlineMs / 1000);
+ 					onData(Buffer.from(
+ 						`\n\n[Still running after ${secs}s. It was not stopped and has no time limit. Output so far is above. CPU time used: ${cpuTime(job.pgid)}. ` +
+-						`${logDead ? "Log unavailable." : `Full log: ${log}.`} To stop it: kill -TERM -${job.pgid}. ` +
++						`${logDead ? "Log unavailable, the temp folder could not be written." : `Full log: ${log}.`} To stop it: kill -TERM -${job.pgid}. ` +
+ 						`Pi will send you a message when it ends, so do not poll or sleep waiting for it; carry on with other work or end your turn.]`));
+ 					done({ exitCode: 0 });
+ 				}, deadlineMs);
+@@ -185,7 +194,7 @@ function softOperations(pi: ExtensionAPI, deadlineMs: number, gen: Gen): BashOpe
+ 				const content =
+ 					`Background job finished (it ran past Pi's ${Math.round(deadlineMs / 1000)}s deadline and was moved to the background).\n` +
+ 					`Command: ${command.length > 300 ? command.slice(0, 300) + "..." : command}\nWorking directory: ${cwd}\n` +
+-					`Result: ${how}, ran ${secs}s. ${logDead ? "Log unavailable." : `Full log: ${log}`}\nLast lines of output:\n${(logDead ? "" : tailLines(log, 20, 2000)) || "(no output)"}`;
++					`Result: ${how}, ran ${secs}s. ${logDead ? "Log unavailable, the temp folder could not be written." : `Full log: ${log}\nLast lines of output:\n${tailLines(log, 20, 2000) || "(no output)"}`}`;
+ 				try {
+ 					pi.sendMessage({ customType: "softjob", content, display: true, details: { command, cwd, log, code, signal: sig } },
+ 						{ deliverAs: "steer", triggerTurn: true });
+@@ -209,8 +218,7 @@ export function installRunPolicy(pi: ExtensionAPI): void {
+ 			const mode = (ctx as { mode?: string }).mode;
+ 			if (mode !== "tui" && mode !== "rpc") return;
+ 			const deadlineMs = Number(process.env.PI_SOFTJOB_DEADLINE_S ?? 900) * 1000;
+-			current = { live: true, jobs: new Set() };
+-			gens.add(current);
++			current = makeGeneration();
+ 			pi.registerTool(createBashToolDefinition(process.cwd(), { operations: softOperations(pi, deadlineMs, current) }));
+ 		});
+ 		pi.on("session_shutdown", () => { retire(current); current = undefined; });

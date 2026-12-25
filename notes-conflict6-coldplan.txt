@@ -1,0 +1,56 @@
+    // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
+    // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (cold-cut.ts). On a free model W is 0. The plan is
+    // private: nothing is installed until the cut request's server answers (coldPublish).
+    type ColdPlan = { install: () => Messages; cutTokens: number; sent: ReturnType<typeof convertToLlm>; request: TranscriptContext };
+    const coldPlan = (candidate: ColdCandidate, total: number, cache: number): ColdPlan | undefined => {
+        const { ctx, messages, tokens } = candidate;
+        const inputs = coldInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
+        const charge = inputs.rereads + (price === undefined ? 0 : coldRework(inputs, price));
+        if (!(cold > charge) || !(total >= COLD_FLOOR_SHARE * normalLine(ctx))) return undefined;
+        const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
+        try {
+            const decision = decide(room, band, true);
+            const request = decision.kind === "cut" ? project(decision) : undefined;
+            const kept = request ? corrected(reducedTokens(request), ctx) : Infinity;
+            if (!request || decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
+                run?.prompt && !carriesPrompt(request, run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
+                restoreClips(previousClips);
+                return undefined;
+            }
+            assertNativeToolRounds(request);
+            const cutTokens = reducedTokens(request);
+            observeBudget(cutTokens, ctx);
+            const sent = convertToLlm(request);
+            return { install: () => commit(decision, false, COLD_CUT_REASON), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
+        } catch (error) { restoreClips(previousClips); throw error; }
+    };
+    // The cut request's server answered: install the plan as the pending cut atBoundary saves, if what it installs is the request that was
+    // sent. Otherwise nothing of it survives (no pending cut, clips, history tools or receipt draft), and the run fails as an ordinary
+    // planning fault: nothing reached the session file.
+    // The summary message's timestamp is when its entry was made (planned, then installed); it is not part of the request.
+    const untimed = (messages: ReturnType<typeof convertToLlm>) => messages.map(({ timestamp: _, ...message }) => message);
+    const coldPublish = (candidate: ColdCandidate, plan: ColdPlan) => {
+        const { ctx } = candidate, recall = pi.getActiveTools().includes("tuck_recall"), proposal = proposalId;
+        let installed: Messages;
+        try {
+            installed = plan.install();
+            // The summary's lookup-availability wording is rendered from live state: true when the plan is made on a warm
+            // branch, false while the cut is pending at install. Normalize just that phrase; everything else must match.
+            const normText = (value: unknown): unknown => typeof value === "string" ? value.replaceAll("history lookup is unavailable in this request.", "LOOKUP-AVAILABILITY").replaceAll("read originals with tuck_recall.", "LOOKUP-AVAILABILITY").replaceAll('(output: tuck_recall {"index":', '(output: SOURCE {"index":').replaceAll('(output: source {"index":', '(output: SOURCE {"index":').replaceAll('(tuck_recall {"index":', '(SOURCE {"index":').replaceAll('(source {"index":', '(SOURCE {"index":') : Array.isArray(value) ? value.map(normText) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normText(v)])) : value;
+            const norm = (messages: ReturnType<typeof convertToLlm>) => untimed(messages).map(m => ({ ...m, content: normText(m.content) }));
+            if (!isDeepStrictEqual(norm(convertToLlm(installed)), norm(plan.sent))) throw new Error("the installed cut is not the request that was sent");
+        } catch (error) {
+            // Put back only what pi-tuck owns, the recall tool as it was before the install, so nothing of the cut stays active; any other
+            // tool change (the host's, during the failure report) stays as made. Then fail() clears the run (its clips included) and ends
+            // it; it reports the failure even when this cleanup throws.
+            proposalId = proposal;
+            const fault = new Error(`cold-cache cut not installed: ${error instanceof Error ? error.message : String(error)}`);
+            try { applyHistoryTools(pi, recall); } finally { fail(fault, ctx); }
+            throw fault;
+        }
+        calibration.estimatedTokens = corrected(plan.cutTokens, ctx);
+        calibration.pending = plan.cutTokens > 0 && Number.isSafeInteger(plan.cutTokens)
+            ? { identity: identityFor(ctx), tokens: plan.cutTokens, messages: installed, snapshot: structuredClone(convertToLlm(installed)) } : undefined;
+        return true;
+    };
+    pi.on("context", (event, ctx) => {
