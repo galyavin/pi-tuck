@@ -7,6 +7,7 @@ import { hasCopiedHistory } from "./tuck/core/global-indices";
 import { forkClosing, closingSuffix, DEEPEST_SUFFIX, DIALOGUE_SUFFIX, workingFileBlock, WORKING_FILES_HEADER, WORKING_FILES_INSTRUCTION, CLOSING_INSTRUCTION } from "./tuck/core/format";
 import { bandOf, carriedTailTokens, carriedTarget, conversationTokens } from "./budget";
 import { tierSections } from "./tiers.js";
+import { reportsSection } from "./reports.js";
 import { keptTextSections } from "./kept-texts.js";
 import { omissionRecord, userPrefixRecords } from "./tuck/core/brief";
 import { isTextOnly, textOf } from "./tuck/core/content";
@@ -453,6 +454,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const lists = listsAt(boundary);
     // The tier sections are added on top of the filled summary below; the fill does not price them. The fallback after the draft guards the trim line.
     const tiers = tierSections(entries, boundary, new Set([current?.id, steerNotice?.id].filter((id): id is string => id !== undefined)), ctx.model?.contextWindow ?? 0);
+    const reports = reportsSection(entries, boundary, new Set([current?.id, steerNotice?.id].filter((id): id is string => id !== undefined)), ctx.model?.contextWindow ?? 0);
     const keptTexts = keptTextSections(entries, boundary, ctx.model?.contextWindow ?? 0);
     // Inverse of price: the largest character count whose price (including renderDelta) still fits the target.
     const maxSummaryCharactersAt = (at: number) => Math.floor((target - offset - nativeAt(at) - renderDelta) * 4) - wrapperCharacters;
@@ -808,7 +810,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         requestSummary = inertSummary([...offer.dialogue, ...inertLedger, ...keptResults, ...offer.thoughts], carried);
     }
     const plainSummary = offer.summary;
-    const extra = tiers + keptTexts;
+    const extra = tiers + keptTexts + reports;
     const insertPart = (base: string, part: string) => {
         const nl = base.indexOf(String.fromCharCode(10));
         return nl === -1 ? base + part : base.slice(0, nl + 1) + part + base.slice(nl + 1);
@@ -825,6 +827,10 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
         return { previewed: p, after: requestSummary === undefined ? measure(p.messages, p.typedActions) : input.inertGuidance!(p.messages, requestSummary) };
     };
     if (extra && overLine()) {
+        if (reports && (tiers || keptTexts)) {
+            const withoutReports = measureSummary(insertPart(plainSummary, tiers + keptTexts));
+            if (withoutReports.after < after) { offer = { ...offer, summary: insertPart(plainSummary, tiers + keptTexts) }; previewed = withoutReports.previewed; projection = withoutReports.previewed.messages; after = withoutReports.after; }
+        }
         if (tiers && keptTexts) {
             const tiersOnly = measureSummary(insertPart(plainSummary, tiers));
             if (tiersOnly.after < after) { offer = { ...offer, summary: insertPart(plainSummary, tiers) }; previewed = tiersOnly.previewed; projection = tiersOnly.previewed.messages; after = tiersOnly.after; }
@@ -848,7 +854,7 @@ export function tuckObservedDraft(tuck: Tuck, input: { branchEntries: SessionEnt
     const mode: DraftMode = compiled.step === "whole" ? "dialogue" : "shrunk";
     return { requestSummary, compaction: { summary: offer.summary, firstKeptEntryId: entries[boundary]?.id ?? "", tokensBefore: input.tokensBefore,
         // The receipt's target includes the tier and kept bytes when they ride in the summary, so the cap stays exact.
-        details: { ...detailsAt(boundary), tokensAfter: after, carriedTarget: target + (offer.summary !== plainSummary ? Math.ceil((tiers.length + keptTexts.length) / 4) : 0), view: mode === "dialogue" ? "complete-dialogue" : "shrunk-dialogue", mode,
+        details: { ...detailsAt(boundary), tokensAfter: after, carriedTarget: target + (offer.summary !== plainSummary ? Math.ceil((offer.summary.length - plainSummary.length) / 4) : 0), view: mode === "dialogue" ? "complete-dialogue" : "shrunk-dialogue", mode,
             ...(workingSet.files.length || workingSet.rejected ? { workingSet: { carried: carried.map(file => file.path), offered: workingSet.files.length, rejected: workingSet.rejected } } : {}) } }, after, mode };
 }
 
