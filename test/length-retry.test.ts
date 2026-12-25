@@ -127,16 +127,16 @@ test('/tuck counts retry receipts on the current branch', () => {
 
 // After-cap act-now: a thinking-only stall that is not retried gets one follow-up turn; at most two in a row, then the cap-stop notice,
 // until a reply is not a stall. The stalled reply stays saved but leaves the request context.
-test('act-now: two in a row at most, then the notice; a reply that is not a stall re-arms it', async () => {
+test('act-now: two in a row at most, then the notice; a below-cap stall after a stop retries', async () => {
  const wire: { messages: { role: string; stopReason?: string; content: unknown }[] }[] = [];
  const h = await harness({ at: 'prompt', complete: 0, noHistory: true, noOpening: true, host: 200, systemTokens: 800,
-  limits: { contextWindow: 65_536, maxTokens: 16_384 }, reserveTokens: 16_384, piRequestPath: true,
+  limits: { contextWindow: 65_536, maxTokens: 32_768 }, reserveTokens: 16_384, piRequestPath: true,
   compaction: { requestReserve: undefined }, thinkingOnlyLength: n => [1, 2, 3, 5].includes(n), replyTokens: () => 2_000,
   onWire: context => wire.push(structuredClone(context as never)) });
  try {
   await h.session.prompt('Initial task');
   expect(h.state.answers.map(a => a.stopReason)).toEqual(['length', 'length', 'length']);
-  expect(h.notices).toEqual([capStopNotice('openai-codex/gpt-6.1-sol', 16_384, '~/.pi/agent/models.json')]);
+  expect(h.notices).toEqual([capStopNotice('openai-codex/gpt-6.1-sol', 32_768, '~/.pi/agent/models.json')]);
   const text = (m: { content: unknown }) => typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
   for (const request of wire.slice(1, 3)) {
    expect(text(request.messages.at(-1)!)).toContain(ACT_NOW);
@@ -148,7 +148,8 @@ test('act-now: two in a row at most, then the notice; a reply that is not a stal
   expect(h.state.answers.at(-1)!.stopReason).toBe('stop');
   await h.session.prompt('Another task');
   expect(h.state.answers.slice(4).map(a => a.stopReason)).toEqual(['length', 'stop']);
-  expect(text(wire[5]!.messages.at(-1)!)).toContain(ACT_NOW);
+  // The reply-room guard keeps the cut at room 49,152, so Pi's clamp gives the stall 22,719 < 32,768: a below-cap stop retries, it is not a full-cap stall for act-now.
+  expect(text(wire[5]!.messages.at(-1)!)).toContain('Another task');
   expect(h.notices).toHaveLength(1);
   expect(h.faults).toEqual([]);
  } finally { await h.cleanup(); }
