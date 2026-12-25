@@ -7,7 +7,7 @@ All notable changes to pi-tuck. The format follows [Keep a Changelog](https://ke
 
 ### Added
 
-- The summary now carries the agent's newest report across one trim, whole. The room for reports is limited, and older reports give way to newer ones.
+- The summary now carries the agent's newest report across one trim: whole when it fits the room for reports, otherwise named so the agent can read it back. The room is limited, and older reports give way to newer ones.
 
 ## [1.20.0]
 
