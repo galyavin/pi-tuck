@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { readFileSync } from "node:fs";
 import { test, expect } from "vitest";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";

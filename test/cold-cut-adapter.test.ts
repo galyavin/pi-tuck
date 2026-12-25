@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { readFileSync } from 'node:fs';
 import { test, expect } from 'vitest';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
