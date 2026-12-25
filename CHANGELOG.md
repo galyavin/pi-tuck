@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.20.1]
+
+### Fixed
+
+- The reply room is raised after a length stop only when the stop was room-caused: the reply's output reached at least 90% of the room left for output (window, safety margin and prompt of that same reply). A stop at the model's own cap with room to spare no longer raises the reply room or moves the thrash trigger's cap.
+
 ## [1.20.0]
 
 ### Added
