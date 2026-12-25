@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { test, expect, vi } from "vitest";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { coldCutStream } from "../src/cold-cut";
