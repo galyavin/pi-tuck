@@ -57,3 +57,15 @@ describe("reportsSection", () => {
 		expect(sec).toContain("newest report not shown");
 	});
 });
+
+describe("newest-first fill order", () => {
+	test("room holds only the newest of three: newest carried, older two absent", () => {
+		const mk = (tag: string) => `telex send bob x '${tag}' '${PROSE.repeat(30)}'`;
+		const sec = reportsSection(
+			[entry("oldest", mk("oldest")), entry("middle", mk("middle")), entry("newest", mk("newest"))],
+			3, new Set(), 128_000);
+		expect(sec).toContain("newest");
+		expect(sec).not.toContain("middle");
+		expect(sec).not.toContain("oldest");
+	});
+});
