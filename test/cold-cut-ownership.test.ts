@@ -72,7 +72,7 @@ test.each([false,true])("second host shutdown %s",async shutdown=>{
  };
  try {
   const a=host(),b=host();
-  const result=await a.tool.execute("job-a",{command:'sleep 0.45 && printf "complete\n"'},undefined,undefined,undefined);
+  const result=await a.tool!.execute("job-a",{command:'sleep 0.45 && printf "complete\n"'},undefined,undefined,undefined);
   expect(result.content[0].text).toContain("Still running");
   if(shutdown) b.shutdown();
   await vi.waitFor(()=>expect(a.notices.length).toBe(1),{timeout:3000,interval:50});
