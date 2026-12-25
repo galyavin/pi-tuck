@@ -103,19 +103,20 @@ function collectReports(entries: SessionEntry[], keptFrom: number, protectedIds:
 		if (e?.type !== "message" || e.message?.role !== "assistant" || protectedIds.has(e.id)) continue;
 		if (!Array.isArray(e.message.content)) continue;
 		for (const b of e.message.content) {
-			if (b?.type !== "toolCall" || b.name !== "bash" || typeof b.arguments?.command !== "string" || typeof b.id !== "string") continue;
-			if (extractBodies(b.arguments.command).some(isProse)) out.push({ id: e.id, command: b.arguments.command, answer: resultText(entries, i, b.id) });
+			if (b?.type !== "toolCall" || b.name !== "bash" || typeof b.arguments?.command !== "string") continue;
+			if (extractBodies(b.arguments.command).some(isProse)) out.push({ id: e.id, command: b.arguments.command, answer: typeof b.id === "string" ? resultText(entries, i, b.id) : undefined });
 		}
 	}
 	return out;
 }
 
-// One line carrying the tool answer: whitespace collapsed, whole up to 400 characters, then head and tail with " ... " between.
-// The fixed words when the call has no result. No classification: the line shows the answer, whatever the tool said.
+// One labelled line carrying the tool answer: whitespace collapsed, whole up to 400 characters, then head and tail with " ... " between.
+// The fixed words when the call has no result, "(empty)" when it printed nothing. No classification: the line shows the answer, whatever the tool said.
 export function answerLine(answer: string | undefined): string {
-	if (answer === undefined) return "no result recorded";
+	if (answer === undefined) return "Tool answer: no result recorded";
 	const flat = answer.replace(/\s+/gu, " ").trim();
-	return flat.length <= 400 ? flat : `${flat.slice(0, 200)} ... ${flat.slice(-200)}`;
+	if (!flat) return "Tool answer: (empty)";
+	return `Tool answer: ${flat.length <= 400 ? flat : `${flat.slice(0, 200)} ... ${flat.slice(-200)}`}`;
 }
 
 export function reportsSection(entries: SessionEntry[], keptFrom: number, protectedIds: Set<string>, window: number): string {

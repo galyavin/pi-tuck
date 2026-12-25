@@ -91,26 +91,26 @@ describe("carried tool answer (repair)", () => {
 
 	test("an error result's answer text is in the section", () => {
 		const sec = reportsSection([entry("e1", send), result("ce1", "Not sent: recipient bob is unknown", true)], 1, new Set(), 250_000);
-		expect(sec).toContain("Not sent: recipient bob is unknown");
+		expect(sec).toContain("Tool answer: Not sent: recipient bob is unknown");
 	});
 	test("a command of several sends, refusal not last: the refusal line is present", () => {
 		const cmd = `telex send bob x 's' '${PROSE.repeat(2)}'\ntelex send carol x 's' '${PROSE.repeat(2)}'`;
 		const sec = reportsSection([entry("e1", cmd), result("ce1", "sent to bob\nNot sent: recipient carol is unknown\nsent to dan")], 1, new Set(), 250_000);
-		expect(sec).toContain("Not sent: recipient carol is unknown");
+		expect(sec).toContain("Tool answer: sent to bob Not sent: recipient carol is unknown sent to dan");
 	});
 	test("a result without an error flag whose text says Not sent: that text is present", () => {
 		const sec = reportsSection([entry("e1", send), result("ce1", "Not sent: room is full")], 1, new Set(), 250_000);
-		expect(sec).toContain("Not sent: room is full");
+		expect(sec).toContain("Tool answer: Not sent: room is full");
 	});
 	test("a call with no result shows the fixed words", () => {
 		const sec = reportsSection([entry("e1", send)], 1, new Set(), 250_000);
-		expect(sec).toContain("no result recorded");
+		expect(sec).toContain("Tool answer: no result recorded");
 	});
 	test("an answer over 400 characters keeps head and tail on one line", () => {
 		const long = "HEAD-" + "word ".repeat(120) + "TAIL-END";
 		const flat = long.replace(/\s+/gu, " ").trim();
-		const expected = `${flat.slice(0, 200)} ... ${flat.slice(-200)}`;
-		expect(expected.length).toBeLessThanOrEqual(405);
+		const expected = `Tool answer: ${flat.slice(0, 200)} ... ${flat.slice(-200)}`;
+		expect(expected.length).toBeLessThanOrEqual(405 + "Tool answer: ".length);
 		const sec = reportsSection([entry("e1", send), result("ce1", long)], 1, new Set(), 250_000);
 		expect(sec).toContain(expected);
 	});
@@ -121,6 +121,28 @@ describe("carried tool answer (repair)", () => {
 			3, new Set(), 128_000);
 		const ids = [...sec.matchAll(/#([A-Za-z0-9_-]+):/gu)].map(m => m[1]);
 		expect(ids).toEqual(["newest"]);
-		expect(sec).toContain("no result recorded");
+		expect(sec).toContain("Tool answer: no result recorded");
+	});
+});
+
+describe("carried tool answer: label and edge cases", () => {
+	const result = (callId: string, text: string, isError = false) => ({
+		type: "message", id: "r" + callId, parentId: null, timestamp: "2026-12-24T00:00:00Z",
+		message: { role: "toolResult", toolCallId: callId, toolName: "bash", isError, content: [{ type: "text", text }], timestamp: 0 },
+	} as any);
+	const send = `telex send bob x 's' '${PROSE.repeat(2)}'`;
+	const entryNoId = (id: string, command: string) => ({
+		type: "message", id, parentId: null, timestamp: "2026-12-24T00:00:00Z",
+		message: { role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: { command } }], timestamp: 0 },
+	} as any);
+
+	test("an empty answer is carried as (empty), not an empty line", () => {
+		const sec = reportsSection([entry("e1", send), result("ce1", "  \n ")], 1, new Set(), 250_000);
+		expect(sec).toContain("Tool answer: (empty)");
+	});
+	test("a qualifying call with no id is listed, with no result recorded", () => {
+		const sec = reportsSection([entryNoId("e1", send)], 1, new Set(), 250_000);
+		expect(sec).toContain("#e1:");
+		expect(sec).toContain("Tool answer: no result recorded");
 	});
 });
