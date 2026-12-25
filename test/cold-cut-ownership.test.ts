@@ -65,7 +65,7 @@ test.each([false,true])("second host shutdown %s",async shutdown=>{
  const dir=mkdtempSync(join(tmpdir(),"softjob-advisor-"));
  vi.stubEnv("TMPDIR",dir); vi.stubEnv("PI_SOFTJOB_DEADLINE_S","0.05"); vi.stubEnv('PI_RUN_POLICY','0');
  const host=()=>{
-  const hooks={},notices=[];let tool;
+  const hooks={},notices=[];let tool: any;
   installRunPolicy({on:(name,fn)=>{hooks[name]=fn},registerTool:t=>tool=t,sendMessage:m=>notices.push(m.details)} as any);
   hooks.session_start({},{mode:'rpc'});
   return {tool,notices,shutdown:()=>hooks.session_shutdown({reason:'quit'})};
