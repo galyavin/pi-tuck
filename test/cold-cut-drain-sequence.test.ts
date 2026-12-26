@@ -108,7 +108,7 @@ async function runShutdownScenario(shutdownAtMs: number, lateEvents: boolean) {
 		second.push({ type: 'done', reason: 'stop', message: { role: 'assistant', stopReason: 'stop', content: [] } } as any);
 		second.end();
 		return second;
-	}, () => ({ saved: true, report: () => {}, live: () => liveNow, decide: () => ({ messages: [] }) }));
+	}, () => ({ saved: true, report: () => {}, live: () => liveNow, decide: () => ({ messages: [] }) as any }));
 	try {
 		const out = stream(m, { messages: [] } as any, {} as any);
 		const events: unknown[] = [];
@@ -162,7 +162,7 @@ test('output chunk before the progress report releases the request: no cut, one 
 		second.push({ type: 'done', reason: 'stop', message: { role: 'assistant', stopReason: 'stop', content: [] } } as any);
 		second.end();
 		return second;
-	}, () => ({ saved: true, report: () => {}, decide: () => ({ messages: [] }) }));
+	}, () => ({ saved: true, report: () => {}, decide: () => ({ messages: [] }) as any }));
 	try {
 		const out = stream(m, { messages: [] } as any, {} as any);
 		const events: unknown[] = [];

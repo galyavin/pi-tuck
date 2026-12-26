@@ -333,8 +333,8 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         const found = findReceiptEntry(ctx.sessionManager.getBranch(), proposalId);
         if (found) { recorder.capture("observed-entry", "current-native-branch-memory-not-durable", { entryId: found.id, diagnosticReceiptId: proposalId, details: found.type === "compaction" ? found.details : undefined }); recorder.cut(); proposalId = undefined; }
     });
-    const captureDraft = (draft: NonNullable<ReturnType<typeof tuckDraft>["compaction"]>, ctx: ExtensionContext, reserve: number, reason: string, tokensBefore: number, retainCurrentInput: boolean, operatorManual: boolean, previousSummary?: string, budget?: { response: number; host: number; mandatory: number; target: Target; margin: number }) => recorder.measureInline(() => {
-        const attached = attachReceipt(draft, reason, reserve, contextWindow(ctx), { responseReserveTokens: budget?.response, hostInputTokens: budget?.host, mandatoryInputTokens: budget?.mandatory, target: budget?.target, triggerMarginTokens: budget?.margin, ...(cutAt === 1 ? {} : { cutAt }), calibrationFactor: calibration.factor, calibrationWindow: [...calibration.ratios], calibrationIdentity: calibration.identity, activeInputCeilingTokens: calibration.lastCeiling });
+    const captureDraft = (draft: NonNullable<ReturnType<typeof tuckDraft>["compaction"]>, ctx: ExtensionContext, reserve: number, reason: string, tokensBefore: number, retainCurrentInput: boolean, operatorManual: boolean, previousSummary?: string, budget?: { response: number; host: number; mandatory: number; target: Target; margin: number }, coldDecision?: { total: number; cache: number; charge: number }) => recorder.measureInline(() => {
+        const attached = attachReceipt(draft, reason, reserve, contextWindow(ctx), { responseReserveTokens: budget?.response, hostInputTokens: budget?.host, mandatoryInputTokens: budget?.mandatory, target: budget?.target, triggerMarginTokens: budget?.margin, ...(cutAt === 1 ? {} : { cutAt }), calibrationFactor: calibration.factor, calibrationWindow: [...calibration.ratios], calibrationIdentity: calibration.identity, activeInputCeilingTokens: calibration.lastCeiling }, coldDecision);
         proposalId = receiptId(attached);
         if (recorder.enabled) { try {
             const filtered = permittedEntries(ctx.sessionManager.getEntries(), options.recallPolicy);
@@ -1450,9 +1450,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const reduced = reducedTokens(request);
             return fits(reduced, hardLine, ctx) && (Boolean(options.requestReserve) || corrected(reduced, ctx) <= room || requestClamp(request, ctx).leavesFloor);
         };
-        const commit = (decision: Extract<Decision<CutPlan>, { kind: "cut" }>, native: boolean, reason: string, lookupOverride?: boolean): Messages => {
+        const commit = (decision: Extract<Decision<CutPlan>, { kind: "cut" }>, native: boolean, reason: string, lookupOverride?: boolean, coldDecision?: { total: number; cache: number; charge: number }): Messages => {
             const compaction = captureDraft({ ...decision.plan.compaction, tokensBefore: before }, ctx, decision.plan.reserve, reason, before, true, false, previousSummary,
-                { response, host: conversationTokens(hostMessages(ctx)), mandatory, target: decision.target, margin: room - band });
+                { response, host: conversationTokens(hostMessages(ctx)), mandatory, target: decision.target, margin: room - band }, coldDecision);
             run!.cut.plan({ type: "compaction", ...renderDraftSummary(compaction, ctx, lookupOverride), tokensBefore: before }, ctx);
             run!.nativeFloorPending = native;
             if (inertGuidance) {
@@ -1571,7 +1571,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             const cutTokens = reducedTokens(request);
             observeBudget(cutTokens, ctx);
             const sent = convertToLlm(request);
-            return { install: () => commit(decision, false, COLD_CUT_REASON, lookup), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
+            return { install: () => commit(decision, false, COLD_CUT_REASON, lookup, { total, cache, charge }), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
         } catch (error) { restoreClips(previousClips); throw error; }
     };
     // The cut request's server answered: install the plan as the pending cut atBoundary saves, if what it installs is the request that was
