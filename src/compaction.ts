@@ -1548,12 +1548,16 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
     // Fire only when the cut saves more than it costs: the cold part of the prompt must exceed what the cut keeps (K, the cut request) plus
     // the re-reads (R) and, on a priced model, the rework (W) a cut causes on this branch (cold-cut.ts). On a free model W is 0. The plan is
     // private: nothing is installed until the cut request's server answers (coldPublish).
-    type ColdPlan = { install: () => Messages; cutTokens: number; sent: ReturnType<typeof convertToLlm>; request: TranscriptContext };
+    type ColdPlan = { install: () => Messages; cutTokens: number; sent: ReturnType<typeof convertToLlm>; request: TranscriptContext; decision: { total: number; cache: number; charge: number } };
     const coldPlan = (candidate: ColdCandidate, total: number, cache: number): ColdPlan | undefined => {
         const { ctx, messages, tokens } = candidate;
         const inputs = coldInputs(ctx.sessionManager.getBranch()), price = outputPrice(ctx), cold = total - cache;
         const charge = inputs.rereads + (price === undefined ? 0 : coldRework(inputs, price));
-        if (!(cold > charge) || !(total >= COLD_FLOOR_SHARE * normalLine(ctx))) return undefined;
+        // One session-log entry per cold decision, beside the model bans: the inputs and the result, so a recorded
+        // cold cut can be re-decided from the record alone. Nothing on screen.
+        const recordDecision = (result: 'cut' | 'dropped', gate?: string) => { try { pi.appendEntry('pi-tuck-cold-decision', { total, cache, charge, result, ...(gate ? { gate } : {}) }); } catch { /* best effort */ } };
+        if (!(cold > charge)) { recordDecision('dropped', 'cold-not-above-charge'); return undefined; }
+        if (!(total >= COLD_FLOOR_SHARE * normalLine(ctx))) { recordDecision('dropped', 'below-floor'); return undefined; }
         const { room, band, previousClips, decide, project, accepts, reducedTokens, commit } = guardPlanner(messages, tokens, ctx);
         try {
             const decision = decide(room, band, true);
@@ -1565,13 +1569,14 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             if (!request || decision.kind !== "cut" || !accepts(decision) || !(cold > kept + charge) ||
                 run?.prompt && !carriesPrompt(request, run.prompt.text(ctx.sessionManager.getBranch()), run.prompt.role)) {
                 restoreClips(previousClips);
+                recordDecision('dropped', 'no-cut-decision');
                 return undefined;
             }
             assertNativeToolRounds(request);
             const cutTokens = reducedTokens(request);
             observeBudget(cutTokens, ctx);
             const sent = convertToLlm(request);
-            return { install: () => commit(decision, false, COLD_CUT_REASON, lookup, { total, cache, charge }), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }) };
+            return { install: () => commit(decision, false, COLD_CUT_REASON, lookup, { total, cache, charge }), cutTokens, sent: structuredClone(sent), request: normalizeContext({ messages: sent }), decision: { total, cache, charge } };
         } catch (error) { restoreClips(previousClips); throw error; }
     };
     // The cut request's server answered: install the plan as the pending cut atBoundary saves, if what it installs is the request that was
@@ -1594,6 +1599,9 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
             try { applyHistoryTools(pi, recall); } finally { fail(fault, ctx); }
             throw fault;
         }
+        // The 'cut' decision entry lands here, after the install: one per cold cut, with the inputs and the result.
+        // Writing during planning moves the session and the install guard drops the cut.
+        try { pi.appendEntry('pi-tuck-cold-decision', { ...plan.decision, result: 'cut' }); } catch { /* best effort */ }
         calibration.estimatedTokens = corrected(plan.cutTokens, ctx);
         calibration.pending = plan.cutTokens > 0 && Number.isSafeInteger(plan.cutTokens)
             ? { identity: identityFor(ctx), tokens: plan.cutTokens, messages: installed, snapshot: structuredClone(convertToLlm(installed)) } : undefined;
