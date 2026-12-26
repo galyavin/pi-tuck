@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { lstat, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -77,13 +77,13 @@ function reportFailure(failure: unknown): void {
     } catch { /* A closed stderr must not break a session either. */ }
 }
 
-/** Once per home, including partial attempts. A later recreation belongs to whoever created it. */
+/** Once per agent folder, including partial attempts. A later recreation belongs to whoever created it. */
 export function cleanupLegacyFiles(ctx: ExtensionContext): Promise<void> {
-    let home: string;
-    try { home = homedir(); }
+    let home: string, agent: string;
+    try { home = homedir(); agent = getAgentDir(); }
     catch (error) { reportFailure(error); return Promise.resolve(); }
-    // Deliberately independent of Pi's per-arm agent folder.
-    const agent = join(home, ".pi", "agent"), root = join(agent, "pi-tuck"), marker = join(agent, "pi-tuck-semantic-removed");
+    // The agent folder comes from Pi's one resolver, so PI_CODING_AGENT_DIR is honoured.
+    const root = join(agent, "pi-tuck"), marker = join(agent, "pi-tuck-semantic-removed");
     const held = pending.get(root);
     if (held) return held;
     const cleanup = (async () => {

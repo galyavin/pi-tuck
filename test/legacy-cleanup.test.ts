@@ -123,32 +123,32 @@ test('a recreated runtime is left alone across a module reload after cleanup', a
     expect(notices).toHaveLength(1);
 });
 
-test('an existing home marker wins over another agent folder before any root inspection or sizing', async () => {
-    runtime();
-    writeFileSync(marker, '');
+test('an existing marker in the resolved agent folder wins before any root inspection or sizing', async () => {
     const otherAgent = join(home, 'benchmark-arm');
-    mkdirSync(otherAgent);
+    mkdirSync(join(otherAgent, 'pi-tuck', 'runtime'), { recursive: true });
+    writeFileSync(join(otherAgent, 'pi-tuck-semantic-removed'), '');
     vi.stubEnv('PI_CODING_AGENT_DIR', otherAgent);
     const stat = vi.mocked(fs.lstat).mockClear(), spawn = vi.mocked(execFile).mockClear();
     await clean();
-    expect(stat.mock.calls).toEqual([[marker]]);
+    expect(stat.mock.calls).toEqual([[join(otherAgent, 'pi-tuck-semantic-removed')]]);
     expect(fs.readdir).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
-    expect(existsSync(join(root, 'runtime'))).toBe(true);
-    expect(readdirSync(otherAgent)).toEqual([]);
+    expect(existsSync(join(otherAgent, 'pi-tuck', 'runtime'))).toBe(true);
     expect(notices).toEqual([]);
 });
 
-test('a different agent folder cannot redirect cleanup or its wx marker', async () => {
+test('a custom PI_CODING_AGENT_DIR is cleaned and marked; the home folder is untouched', async () => {
     const otherAgent = join(home, 'benchmark-arm');
     mkdirSync(join(otherAgent, 'pi-tuck', 'index'), { recursive: true });
+    writeFileSync(join(otherAgent, 'pi-tuck', 'index', 'original'), 'index');
     vi.stubEnv('PI_CODING_AGENT_DIR', otherAgent);
     directory('index');
     await clean();
-    expect(existsSync(root)).toBe(false);
-    expect(existsSync(join(otherAgent, 'pi-tuck', 'index'))).toBe(true);
-    expect(fs.writeFile).toHaveBeenCalledWith(marker, '', { flag: 'wx' });
-    expect(existsSync(join(otherAgent, 'pi-tuck-semantic-removed'))).toBe(false);
+    expect(existsSync(join(otherAgent, 'pi-tuck', 'index'))).toBe(false);
+    expect(existsSync(root)).toBe(true); // home .pi/agent untouched
+    expect(fs.writeFile).toHaveBeenCalledWith(join(otherAgent, 'pi-tuck-semantic-removed'), '', { flag: 'wx' });
+    expect(existsSync(join(otherAgent, 'pi-tuck-semantic-removed'))).toBe(true);
+    expect(existsSync(marker)).toBe(false);
 });
 
 test('no agent folder is needed when nothing remains to clean', async () => {

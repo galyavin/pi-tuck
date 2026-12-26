@@ -3,6 +3,12 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Legacy semantic-search cleanup now resolves the agent folder through Pi's `getAgentDir()`, so `PI_CODING_AGENT_DIR` is honoured instead of always cleaning `~/.pi/agent`. It still never creates the agent folder. Two tests cover the custom-folder behaviour.
+
 ## [1.21.1]
 
 ### Fixed
