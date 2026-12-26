@@ -3,6 +3,22 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.21.1]
+
+### Fixed
+
+- Cold-cache trims now install only on the cut request's own successful answer, and a cold cut's decision inputs are written to the session log. Of the 19 audited failure cases, 17 are automated tests: 10 fail on 1.21.0 and all 17 pass on this build. The other 2 (shell-job ownership across sessions) are not automated; that behaviour is covered by a separate test and a live smoke.
+- Shell jobs now belong to the session that started them: a job still running when its session ends is killed, and its completion notice goes only to the session that started it.
+
+### Tested
+
+- The full request (messages, tool list, notices) built from one session with a forced trim is the same on 1.21.0 and this build, apart from one internal id.
+- The cold-cut test file holds 100 tests, all passing on this build.
+
+### Not yet covered
+
+- A cold trim is confirmed on one rig request only, not yet seen in real use.
+
 ## [1.21.0]
 
 ### Added
