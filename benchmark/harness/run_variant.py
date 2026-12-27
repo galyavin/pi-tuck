@@ -2,6 +2,7 @@
 resumable like run_replay.py (a job whose output exists is skipped). The local server is shared, so answers run `--slots` at a time (default 1).
 
 Usage: run_variant.py --variant tuck-103 --tuck runs/tuck-1.0.3 [--agents mac-studio/main:xhigh] [--slots 1] [--expected 20]"""
+raise SystemExit("This harness is retired: it starts a full agent on replayed history. Use the no-agent asker instead.")
 import argparse
 import shlex
 import subprocess

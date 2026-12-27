@@ -16,8 +16,19 @@ test('no benchmark script calls the dead setActiveTools?.()', () => {
 	expect(offenders).toEqual([]);
 });
 
+const refusal = /throw new Error\("This script is retired/;
+const piImport = /import\s*\([^)]*@earendil-works\/(?:pi-coding-agent|pi-ai|pi-agent-core)[^)]*\)|from\s*["']@earendil-works\//;
+
 test('every benchmark script that starts an agent refuses to start', () => {
 	const starters = files('benchmark').filter(path => readFileSync(path, 'utf8').includes('createAgentSession'));
-	const offenders = starters.filter(path => !readFileSync(path, 'utf8').includes('This script is retired'));
+	const offenders = starters.filter(path => {
+		const src = readFileSync(path, 'utf8');
+		// parta-build.ts is the one designated session starter: it builds a
+		// request file and never prompts, so it is allowed only while it
+		// holds no .prompt( call.
+		if (path.endsWith('parta-build.ts')) return /\.prompt\(/.test(src);
+		const at = src.search(refusal);
+		return at < 0 || at > src.search(piImport);
+	});
 	expect(offenders).toEqual([]);
 });

@@ -2,6 +2,7 @@
 Usage: remeasure_scheduler.py            (from anywhere; resumable: a set with an output file is skipped; safe to stop at any moment, only the sets in flight are lost)
 The number of mac-studio lanes is read from runs/remeasure-1011/LANES (default 2, at most 2) every 20 s and counts every abortcheck.ts job on this machine, so another run of mine shares the total.
 At most 2 `tuck` sets (meaning search; the encoder runs on this machine) run at once. Order: cuts 5 to 8 first, then 4 to 1. The server load is sampled every 60 s into load.log."""
+raise SystemExit("This harness is retired: it starts a full agent on replayed history. Use the no-agent asker instead.")
 import json
 import os
 import re

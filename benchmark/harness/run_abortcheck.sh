@@ -1,4 +1,5 @@
 #!/bin/bash
+echo "This harness is retired: it starts a full agent on replayed history. Use the no-agent asker instead." >&2; exit 1
 # The abort check (PREREG-ABORTCHECK.md): answer sets that the main replay lost, each asked again in setup A (pi-tuck d71234a, compaction off, as the main replay) and
 # setup B (pi-tuck v1.0.10, compaction on). Every pending (set, setup) pair starts at once, one mac-studio lane each; a pair with an output file is skipped, so a stop
 # at any moment loses only the runs in flight (an output file is written when a run ends). While it runs, a sampler appends the load on the server to

@@ -7,6 +7,7 @@ running until --expected recordings are done. Slots (parallel jobs) come from --
 every cycle, so the load on mac-studio can follow the live runs.
 
 Plan-billed summaries (cuts:native-terra, GPT-6.1 Terra; the astra variant was withdrawn, PREREG-TERRA.md) start in recording-name order."""
+raise SystemExit("This harness is retired: it starts a full agent on replayed history. Use the no-agent asker instead.")
 import argparse
 import json
 import shlex
