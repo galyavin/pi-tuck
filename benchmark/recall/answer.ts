@@ -12,6 +12,7 @@ const [recordingPath, cutsFile, probesPath, outPath, ...rest] = process.argv.sli
 const option = (name: string, fallback: string) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : fallback; };
 const agentSpec = option("--agent", "openrouter/deepseek/deepseek-v4.1-flash-1017:high");
 if (/openrouter/i.test(agentSpec)) throw new Error("OpenRouter is not used: mac-studio only: pass --agent mac-studio/main:xhigh");
+throw new Error("This script is retired: it starts a full agent on replayed history. Use the no-agent asker instead.");
 const tuckDir = resolve(option("--tuck-dir", join(import.meta.dirname, "..", "..")));
 const agentDir = resolve(option("--agent-dir", join(import.meta.dirname, "..", "runs", "agent", "R")));
 process.env.PI_CODING_AGENT_DIR = agentDir; // set before Pi or pi-tuck read it

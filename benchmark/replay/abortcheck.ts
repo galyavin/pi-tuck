@@ -11,6 +11,7 @@ const [recordingPath, cutsDir, probesPath, outPath, ...rest] = process.argv.slic
 const option = (name: string, fallback: string) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : fallback; };
 const agentSpec = option("--agent", "mac-studio/main:xhigh");
 if (/openrouter/i.test(agentSpec)) throw new Error("OpenRouter is not used: mac-studio only: " + agentSpec);
+throw new Error("This script is retired: it starts a full agent on replayed history. Use the no-agent asker instead.");
 const tuckDir = resolve(option("--tuck-dir", join(import.meta.dirname, "..", "..")));
 const agentDir = resolve(option("--agent-dir", join(import.meta.dirname, "..", "runs", "agent", "B")));
 process.env.PI_CODING_AGENT_DIR = agentDir; // set before Pi or pi-tuck read it

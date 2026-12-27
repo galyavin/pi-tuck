@@ -15,3 +15,9 @@ test('no benchmark script calls the dead setActiveTools?.()', () => {
 	const offenders = files('benchmark').filter(path => dead.test(readFileSync(path, 'utf8')));
 	expect(offenders).toEqual([]);
 });
+
+test('every benchmark script that starts an agent refuses to start', () => {
+	const starters = files('benchmark').filter(path => readFileSync(path, 'utf8').includes('createAgentSession'));
+	const offenders = starters.filter(path => !readFileSync(path, 'utf8').includes('This script is retired'));
+	expect(offenders).toEqual([]);
+});
