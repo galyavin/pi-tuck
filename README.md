@@ -61,6 +61,7 @@ Settings, recall options, the footer, small windows and use from code: [referenc
 
 - Results so far come from SWE-bench-style tasks and one long research run, on Qwen3.8 Flash Next (local, 128k window), DeepSeek V4.1 Flash (32k window), hosted Nemotron (16k room) and a local model (272k and 230k windows). Other models and windows are not measured yet.
 - pi-tuck uses the context window set in Pi's model configuration, and, for Ollama 0.40.20 or newer with a fixed context size, the smaller window the server reports. For other servers whose real limit is smaller, set it in the model configuration.
+- Use pi-tuck on its own, without another extension that shortens or folds the conversation. Using both together is not currently supported: pi-tuck plans from the saved conversation and can trim earlier than needed.
 
 ## Development
 
