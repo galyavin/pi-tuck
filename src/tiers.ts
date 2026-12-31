@@ -1,5 +1,5 @@
 // Tiers prepended to the summary (CORE): Tier 1 = person messages (hard
-// ceiling; oldest become source pointers, never dropped without a trace),
+// ceiling; past the ceiling the middle is dropped, not the oldest),
 // Tier 2 = each turn's final assistant text. Both keep their source entry
 // id, so tuck_recall can fetch the whole original. Tiers are off below a
 // 128,000-token window, where small-window headroom is scarce.
@@ -37,16 +37,33 @@ function collect(entries: SessionEntry[], keptFrom: number, protectedIds: Set<st
 			laterText = true;
 		}
 	}
+	// First and last listed occurrence of each exact user text; middle copies
+	// go. A message carrying an image is never a repeat of another, so every
+	// such message stays. Dedup only over the listed range (i < keptFrom,
+	// unprotected), so an older copy stays even when a newer one sits in the
+	// recent tail or is protected.
+	const firstOccurrence = new Map<string, number>();
+	const lastOccurrence = new Map<string, number>();
+	for (let i = 0; i < entries.length; i++) {
+		const e = entries[i] as any;
+		if (e?.type !== "message" || !e.message || e.message.role !== "user" || i >= keptFrom || protectedIds.has(e.id)) continue;
+		if (Array.isArray(e.message.content) && e.message.content.some((b: any) => b?.type === "image")) continue;
+		const text = textOf(e.message.content);
+		if (!text) continue;
+		if (!firstOccurrence.has(text)) firstOccurrence.set(text, i);
+		lastOccurrence.set(text, i);
+	}
 	const tier1: Item[] = [];
 	const tier2: Item[] = [];
-	const seenUser = new Set<string>();
 	for (let i = 0; i < entries.length; i++) {
 		const e = entries[i] as any;
 		if (e?.type !== "message" || !e.message || i >= keptFrom || protectedIds.has(e.id)) continue;
 		const m = e.message;
 		if (m.role === "user") {
 			const text = textOf(m.content);
-			if (text && !seenUser.has(text)) { seenUser.add(text); tier1.push({ id: e.id, text }); }
+			if (!text) continue;
+			const hasImage = Array.isArray(m.content) && m.content.some((b: any) => b?.type === "image");
+			if (hasImage || firstOccurrence.get(text) === i || lastOccurrence.get(text) === i) tier1.push({ id: e.id, text });
 		} else if (m.role === "assistant" && finalAssistant.has(i)) {
 			const text = textOf(m.content);
 			if (text.trim()) tier2.push({ id: e.id, text });
@@ -55,7 +72,7 @@ function collect(entries: SessionEntry[], keptFrom: number, protectedIds: Set<st
 	return { tier1, tier2 };
 }
 
-const TIER1_LABEL = "person messages (oldest become source pointers past the ceiling)";
+const TIER1_LABEL = "user-role messages (first and latest copy of each text, where space permits)";
 // Length after the record escaping (each backslash, line feed and carriage return takes two characters).
 const escapedLength = (text: string) => text.length + (text.match(/\\|[\n\r]/g)?.length ?? 0);
 // One shared clip length for every item: the largest, up to 250+250, at which the

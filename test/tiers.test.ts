@@ -18,18 +18,79 @@ test('tiers are off below a 128,000-token window', () => {
 	expect(tierSections(entries, entries.length, new Set(), 128_000)).toContain('Tier1:');
 });
 
-test('Tier 1 keeps person messages in time order and dedupes', () => {
+test('Tier 1 keeps person messages in time order, first and latest copy of each text', () => {
 	const entries = [
 		entry('u1', 'user', 'first instruction'),
 		entry('a1', 'assistant', 'ok'),
 		entry('u2', 'user', 'second instruction'),
 		entry('u3', 'user', 'first instruction'),
 	];
-	const out = tierSections(entries, entries.length, new Set(), 250_000);
-	const first = out.indexOf('first instruction'), second = out.indexOf('second instruction');
-	expect(first).toBeGreaterThan(-1);
-	expect(second).toBeGreaterThan(first);
-	expect(out.split('first instruction').length - 1).toBe(1);
+	const body = decodeTier1(tierSections(entries, entries.length, new Set(), 250_000));
+	expect(body).toContain('#u1: first instruction');
+	expect(body).toContain('#u3: first instruction');
+	expect(body.indexOf('#u1:')).toBeLessThan(body.indexOf('#u2:'));
+	expect(body.indexOf('#u2:')).toBeLessThan(body.indexOf('#u3:'));
+});
+
+test('a repeated order keeps its place: pause, resume, pause keeps all three in order', () => {
+	const entries = [
+		entry('u1', 'user', 'Pause all deploys.'),
+		entry('a1', 'assistant', 'done 0'),
+		entry('u2', 'user', 'Resume deploys.'),
+		entry('a2', 'assistant', 'done 1'),
+		entry('u3', 'user', 'Pause all deploys.'),
+		entry('a3', 'assistant', 'done 2'),
+	];
+	const body = decodeTier1(tierSections(entries, entries.length, new Set(), 250_000));
+	const positions = ['#u1: Pause all deploys.', '#u2: Resume deploys.', '#u3: Pause all deploys.'].map(s => body.indexOf(s));
+	expect(positions.every(p => p > -1)).toBe(true);
+	expect(positions[0]).toBeLessThan(positions[1]);
+	expect(positions[1]).toBeLessThan(positions[2]);
+});
+
+test('the euro case: order, reference to it, change, same order again keeps both copies', () => {
+	const entries = [
+		entry('u1', 'user', 'Charge 12.50 EUR for order 4417.'),
+		entry('a1', 'assistant', 'noted'),
+		entry('u2', 'user', 'Order 4417 was charged at 12.50 EUR, confirming the rate.'),
+		entry('a2', 'assistant', 'noted'),
+		entry('u3', 'user', 'Change the rate to 13.00 EUR.'),
+		entry('a3', 'assistant', 'noted'),
+		entry('u4', 'user', 'Charge 12.50 EUR for order 4417.'),
+	];
+	const body = decodeTier1(tierSections(entries, entries.length, new Set(), 250_000));
+	const positions = ['#u1: Charge 12.50 EUR', '#u2: Order 4417', '#u3: Change the rate', '#u4: Charge 12.50 EUR'].map(s => body.indexOf(s));
+	expect(positions.every(p => p > -1)).toBe(true);
+	expect(positions[0]).toBeLessThan(positions[1]);
+	expect(positions[1]).toBeLessThan(positions[2]);
+	expect(positions[2]).toBeLessThan(positions[3]);
+});
+
+test('two equal texts with different images both stay', () => {
+	const withImage = (id: string, src: string): any => ({
+		type: 'message', id, parentId: null, timestamp: '2026-12-01T00:00:00Z',
+		message: { role: 'user', content: [{ type: 'text', text: 'look at this' }, { type: 'image', source: src }] },
+	});
+	const entries = [withImage('u1', 'data:image/png;base64,AAA'), entry('a1', 'assistant', 'seen'), withImage('u2', 'data:image/png;base64,BBB')];
+	const body = decodeTier1(tierSections(entries, entries.length, new Set(), 250_000));
+	expect(body).toContain('#u1: look at this');
+	expect(body).toContain('#u2: look at this');
+});
+
+test('known limit: in a crowded list the middle may drop a newest copy', () => {
+	// 796 listed items at a 128,000 window fold the middle: the first
+	// copy (oldest region) stays, the newest copy (middle) is folded
+	// into the omission count. collect() keeps both; the ceiling drops.
+	const entries: any[] = [];
+	for (let i = 0; i < 5; i++) entries.push(entry(`a${i}`, 'user', `filler ${i} ` + 'x'.repeat(900)));
+	entries.push(entry('u1', 'user', 'Pause all deploys.'));
+	for (let i = 0; i < 390; i++) entries.push(entry(`b${i}`, 'user', `filler ${i} ` + 'x'.repeat(900)));
+	entries.push(entry('u2', 'user', 'Pause all deploys.'));
+	for (let i = 0; i < 400; i++) entries.push(entry(`c${i}`, 'user', `filler ${i} ` + 'x'.repeat(900)));
+	const body = decodeTier1(tierSections(entries, entries.length, new Set(), 128_000));
+	expect(body).toContain('#u1: Pause all deploys.');
+	expect(body).not.toContain('#u2: Pause all deploys.');
+	expect(body).toContain('are omitted');
 });
 
 test('Tier 2 picks the newest turns that fit and renders them oldest first', () => {
