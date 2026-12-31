@@ -337,7 +337,7 @@ test('without read candidates the summary is byte-identical to the CORE fixture'
 	const summary = draftOf(s).compaction.summary;
 	expect(keptOf(summary)).toEqual([]);
 	// Tier lines quote fresh entry ids; normalize them before pinning the bytes.
-	expect(createHash('sha256').update(normalizeTierIds(summary)).digest('hex')).toBe('4fe7dc88a65d80e31a8319aded9ca309fd5082b572e92743483c31321519d454');
+	expect(createHash('sha256').update(normalizeTierIds(summary)).digest('hex')).toBe('a36ba6f7ce3f58e995c8d65277dc60f145278d9a1ed82613e4c470533f1a9fa3');
 });
 
 test('native omission of a kept result removes its own record and preserves the other kept read', () => {

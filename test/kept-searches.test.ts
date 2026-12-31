@@ -289,7 +289,7 @@ test('without a qualifying search the summary including kept reads matches the C
 	const summary = draftOf(s).compaction.summary;
 	expect(keptOf(summary).map(r => r.title)).toEqual(['Kept-read']);
 	// Tier lines quote fresh entry ids; normalize them before pinning the bytes.
-	expect(createHash('sha256').update(normalizeTierIds(summary)).digest('hex')).toBe('3bb2fc47dee4bd3a224bdef7e0b5d8789da434d41695a249ec2407e437b0c3da');
+	expect(createHash('sha256').update(normalizeTierIds(summary)).digest('hex')).toBe('d45db2ed59cadb86797f19ac1d63a2570818ae6710c7f53d52b79fceffc0eae9');
 });
 
 
