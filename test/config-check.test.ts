@@ -79,6 +79,29 @@ test('apply with comments in models.json: nothing written, the exact edit shown'
 	expect(editText('m.json', 'p', 'i', { contextWindow: 5 })).toBe('In m.json, provider "p", model "i": set contextWindow to 5.');
 });
 
+test('5b-1: the server changed since the question was asked: nothing written for either, and the person is told why', () => {
+	const dir = temp(), path = modelsFile(dir);
+	// The question was asked of http://studio.test/v1; before the answer, the provider points at server B.
+	const moved = JSON.parse(readFileSync(path, 'utf8')) as { providers: Record<string, { baseUrl: string }> };
+	moved.providers['mac-studio']!.baseUrl = 'http://other-server.test/v1';
+	writeFileSync(path, JSON.stringify(moved, null, 2) + '\n');
+	const afterMove = readFileSync(path, 'utf8');
+	const refused = applyPatch(path, 'mac-studio', 'main', { contextWindow: 272_000, thinkingLevelMap: { high: 'high' } },
+		new Date('2026-11-26T05:31:00Z'), 'http://studio.test/v1');
+	expect(refused.outcome).toBe('unchanged');
+	expect(refused.text).toMatch(/http:\/\/other-server\.test\/v1/);
+	expect(refused.text).toMatch(/http:\/\/studio\.test\/v1/);
+	expect(readFileSync(path, 'utf8')).toBe(afterMove);
+	expect(readdirSync(dir)).toEqual(['models.json']);
+});
+
+test('5b-2: the same server at question and answer saves as today', () => {
+	const dir = temp(), path = modelsFile(dir);
+	const told = applyPatch(path, 'mac-studio', 'main', { contextWindow: 272_000 }, new Date('2026-11-26T05:30:00Z'), 'http://studio.test/v1');
+	expect(told.outcome).toBe('updated');
+	expect(JSON.parse(readFileSync(path, 'utf8')).providers['mac-studio'].models[0].contextWindow).toBe(272_000);
+});
+
 afterEach(() => { vi.restoreAllMocks(); });
 
 function session(dir: string, opts: { hasUI: boolean; answers?: boolean[]; body?: unknown; provider?: string; registry?: unknown; ask?: boolean }) {
@@ -135,6 +158,34 @@ test('with a UI: yes edits models.json and says restart; no is remembered for th
 	const fourth = session(dir, { hasUI: true, body: changed });
 	await fourth.run();
 	expect(fourth.asked).toHaveLength(2);
+});
+
+test('5b-1 end to end: the provider moves to server B between question and answer: nothing written, person told why', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const notices: string[] = [];
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	const ctx = {
+		hasUI: true, model,
+		modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {} }) },
+		ui: {
+			confirm: async () => {
+				const moved = JSON.parse(readFileSync(path, 'utf8')) as { providers: Record<string, { baseUrl: string }> };
+				moved.providers['mac-studio']!.baseUrl = 'http://other-server.test/v1';
+				writeFileSync(path, JSON.stringify(moved, null, 2) + '\n');
+				return true;
+			},
+			notify: (m: string) => { notices.push(m); },
+		},
+	};
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch, now: () => new Date('2026-11-26T05:30:00Z') });
+	const after = JSON.parse(readFileSync(path, 'utf8'));
+	expect(after.providers['mac-studio'].baseUrl).toBe('http://other-server.test/v1');
+	expect(after.providers['mac-studio'].models[0].contextWindow).toBe(131_072);
+	expect(readdirSync(dir)).toEqual(['models.json']);
+	expect(notices).toHaveLength(1);
+	expect(notices[0]).toMatch(/http:\/\/other-server\.test\/v1/);
+	expect(notices[0]).toMatch(/http:\/\/studio\.test\/v1/);
 });
 
 test('modelCheck off: no question even with a UI; the findings still go to the session and the efforts are read', async () => {

@@ -84,12 +84,19 @@ export const editText = (path: string, provider: string, id: string, patch: Find
 	`In ${path}, provider "${provider}", model "${id}": ` + Object.entries(patch.thinkingLevelMap ?? {}).map(([l, v]) => `set thinkingLevelMap.${l} to ${JSON.stringify(v)}`)
 		.concat(patch.contextWindow === undefined ? [] : [`set contextWindow to ${patch.contextWindow}`]).join("; ") + ".";
 
-/** Apply the accepted fields: back up models.json next to it, then write only those fields. Says what to tell the operator. */
-export function applyPatch(path: string, provider: string, id: string, patch: Finding["patch"], now = new Date()): { outcome: "updated" | "edit shown" | "unchanged"; text: string } {
+/** Apply the accepted fields: back up models.json next to it, then write only those fields. Says what to tell the operator.
+ * When `expectedBase` is given, the provider must still point at that server: the answer was asked of it, so a provider that
+ * moved since the question keeps nothing written for either server. */
+export function applyPatch(path: string, provider: string, id: string, patch: Finding["patch"], now = new Date(), expectedBase?: string): { outcome: "updated" | "edit shown" | "unchanged"; text: string } {
 	const text = readFileSync(path, "utf8");
 	let file: ModelsFile;
 	try { file = JSON.parse(text) as ModelsFile; } catch {
 		return { outcome: "edit shown", text: `pi-tuck: ${path} has comments, so pi-tuck did not change it. ${editText(path, provider, id, patch)} Then restart Pi.` };
+	}
+	if (expectedBase !== undefined) {
+		const current = typeof file.providers?.[provider]?.baseUrl === "string" ? file.providers[provider]!.baseUrl!.replace(/\/+$/, "") : undefined;
+		if (current !== expectedBase.replace(/\/+$/, ""))
+			return { outcome: "unchanged", text: `pi-tuck: ${provider} now points at ${current ?? "no server"}, but the answer was asked of ${expectedBase}; nothing was written. Ask again after restarting Pi.` };
 	}
 	const model = file.providers?.[provider]?.models?.find(m => m.id === id) as Record<string, unknown> | undefined;
 	if (!model) return { outcome: "unchanged", text: `pi-tuck: ${provider}/${id} is no longer in ${path}; nothing changed.` };
@@ -169,7 +176,7 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		let outcome = "declined";
 		if (accepted.length) {
 			const patch = Object.assign({}, ...accepted.map(f => f.patch)) as Finding["patch"];
-			const told = applyPatch(modelsPath, model.provider, model.id, patch, deps.now?.());
+			const told = applyPatch(modelsPath, model.provider, model.id, patch, deps.now?.(), endpoint.base);
 			ctx.ui.notify(told.text, told.outcome === "updated" ? "info" : "warning");
 			outcome = told.outcome;
 		}
