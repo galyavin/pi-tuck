@@ -3,9 +3,11 @@
 All notable changes to pi-tuck. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.21.2]
 
 ### Fixed
+
+- Settings questions are now safe against a file that moves while a question is open: the file's addressing is snapshotted at question time and writes refuse if it changed. Declines are recorded per server, so a "no" on one server no longer silences another, and thinking-level records are keyed by server reference and base address.
 
 - Legacy semantic-search cleanup now resolves the agent folder through Pi's `getAgentDir()`, so `PI_CODING_AGENT_DIR` is honoured instead of always cleaning `~/.pi/agent`. It still never creates the agent folder. Two tests cover the custom-folder behaviour.
 
