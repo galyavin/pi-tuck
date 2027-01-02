@@ -3,7 +3,7 @@ import { textOf } from "./tuck/core/content.js";
 import { PendingCut, StartingPrompt, Run, type CutEntry } from "./run.js";
 import { CUT_REPLY_FLOOR, requestReplyFloor, stoppedReplyRoom, carriesPrompt, thinkingOnlyLength, piContextSafetyMargin, piInputFor, loadPiRequestMath } from "./request-capacity.js";
 import { BUILD_ID } from "./build-id.js";
-import { lowestEffort, pendingCheck, serverEfforts } from "./config-check.js";
+import { lowestEffort, pendingCheck, serverEfforts, serverEffortsKey } from "./config-check.js";
 import { IncidentRecorder, attachReceipt, permittedEntries, receiptId, findReceiptEntry, type Receipt, type RecorderOptions } from "./diagnostics.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -475,7 +475,7 @@ export async function installCompaction(pi: ExtensionAPI, options: CompactionOpt
         await pendingCheck;
         // The setting can flip while the check is pending.
         if (standDown(ctx) || !active()) return undefined;
-        const efforts = serverEfforts.get(`${model.provider}/${model.id}`);
+        const efforts = serverEfforts.get(serverEffortsKey(`${model.provider}/${model.id}`, model.baseUrl ?? ""));
         if (actNowPayload(event.payload, undefined) && isRecovery(ctx.sessionManager.getBranch().findLast(e => e.type === "custom_message" || e.type === "message" && e.message.role !== "system"))) {
             const rewritten = actNowPayload(event.payload, lowestEffort(efforts))!;
             ownCap = rewritten.cap;

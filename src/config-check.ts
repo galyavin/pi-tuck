@@ -19,8 +19,10 @@ export interface ServerModel { window?: number; efforts?: string[] }
 const EFFORT_RANK = ["xlow", "minimal", "low", "medium", "xmedium", "high", "xhigh", "max"];
 /** The lowest ranked effort a server lists, or undefined. */
 export const lowestEffort = (efforts: readonly string[] | undefined) => EFFORT_RANK.find(e => efforts?.includes(e));
-/** The efforts each provider/model's server listed at this process's check; the act-now request reads them. */
+/** The efforts each provider/model's server listed at this process's check, keyed by the base the check asked: a server move
+ * inside one process must not leave the old server's levels under the new one. */
 export const serverEfforts = new Map<string, string[]>();
+export const serverEffortsKey = (ref: string, base: string) => `${ref}|${base}`;
 /** This process's check while it runs; the act-now request waits for it rather than go out without the efforts. */
 export let pendingCheck: Promise<void> | undefined;
 export function serverModel(body: unknown, id: string): ServerModel | undefined {
@@ -84,19 +86,33 @@ export const editText = (path: string, provider: string, id: string, patch: Find
 	`In ${path}, provider "${provider}", model "${id}": ` + Object.entries(patch.thinkingLevelMap ?? {}).map(([l, v]) => `set thinkingLevelMap.${l} to ${JSON.stringify(v)}`)
 		.concat(patch.contextWindow === undefined ? [] : [`set contextWindow to ${patch.contextWindow}`]).join("; ") + ".";
 
+/** What models.json says about where a provider/model is served: the provider address and the model entry's own, if any.
+ * Taken when the question is asked; the answer writes only if the file still says the same. */
+export interface FileAddressing { providerBase?: string; modelBase?: string }
+export function fileAddressing(path: string, provider: string, id: string): FileAddressing | undefined {
+	try {
+		const file = JSON.parse(stripComments(readFileSync(path, "utf8"))) as { providers?: Record<string, { baseUrl?: unknown; models?: { id?: unknown; baseUrl?: unknown }[] }> };
+		const entry = file.providers?.[provider];
+		if (!entry) return undefined;
+		return { providerBase: typeof entry.baseUrl === "string" ? entry.baseUrl : undefined,
+			modelBase: entry.models?.find(m => m.id === id)?.baseUrl as string | undefined };
+	} catch { return undefined; }
+}
+const normBase = (base: string | undefined) => base?.replace(/\/+$/, "");
 /** Apply the accepted fields: back up models.json next to it, then write only those fields. Says what to tell the operator.
- * When `expectedBase` is given, the provider must still point at that server: the answer was asked of it, so a provider that
- * moved since the question keeps nothing written for either server. */
-export function applyPatch(path: string, provider: string, id: string, patch: Finding["patch"], now = new Date(), expectedBase?: string): { outcome: "updated" | "edit shown" | "unchanged"; text: string } {
+ * When `asked` is given, the file's addressing must still match it: the answer was asked of that addressing, so a provider
+ * or model entry that moved since the question keeps nothing written for either server. The move is checked with comments
+ * stripped, before the comments branch. */
+export function applyPatch(path: string, provider: string, id: string, patch: Finding["patch"], now = new Date(), asked?: FileAddressing): { outcome: "updated" | "edit shown" | "unchanged"; text: string } {
 	const text = readFileSync(path, "utf8");
+	if (asked !== undefined) {
+		const current = fileAddressing(path, provider, id);
+		if (current === undefined || normBase(current.providerBase) !== normBase(asked.providerBase) || normBase(current.modelBase) !== normBase(asked.modelBase))
+			return { outcome: "unchanged", text: `pi-tuck: ${provider}/${id} now points at ${current?.providerBase ?? current?.modelBase ?? "no server"}, but the answer was asked of ${asked.providerBase ?? asked.modelBase ?? "no server"}; nothing was written. Ask again after restarting Pi.` };
+	}
 	let file: ModelsFile;
 	try { file = JSON.parse(text) as ModelsFile; } catch {
 		return { outcome: "edit shown", text: `pi-tuck: ${path} has comments, so pi-tuck did not change it. ${editText(path, provider, id, patch)} Then restart Pi.` };
-	}
-	if (expectedBase !== undefined) {
-		const current = typeof file.providers?.[provider]?.baseUrl === "string" ? file.providers[provider]!.baseUrl!.replace(/\/+$/, "") : undefined;
-		if (current !== expectedBase.replace(/\/+$/, ""))
-			return { outcome: "unchanged", text: `pi-tuck: ${provider} now points at ${current ?? "no server"}, but the answer was asked of ${expectedBase}; nothing was written. Ask again after restarting Pi.` };
 	}
 	const model = file.providers?.[provider]?.models?.find(m => m.id === id) as Record<string, unknown> | undefined;
 	if (!model) return { outcome: "unchanged", text: `pi-tuck: ${provider}/${id} is no longer in ${path}; nothing changed.` };
@@ -108,20 +124,36 @@ export function applyPatch(path: string, provider: string, id: string, patch: Fi
 	return { outcome: "updated", text: `pi-tuck: updated ${path} (backup ${backup}). Restart Pi to use it.` };
 }
 
-/** Remembered "no" answers in pi-tuck.json: {"configCheck": {"provider/model": {"window": "272000", "thinking": "high,xhigh"}}}. */
-export function declined(settingsPath: string): Record<string, Partial<Record<Finding["kind"], string>>> {
+/** Remembered "no" answers in pi-tuck.json: {"configCheck": {"provider/model": {"window": [{"value": "272000", "base": "..."}]}}},
+ * one record per server a "no" was asked of, so a decline for one server never overwrites another's. An entry without a base
+ * is from an older version and silences nothing: it cannot be known which server it belonged to. */
+type Decline = { value: string; base: string };
+export function declined(settingsPath: string): Record<string, Partial<Record<Finding["kind"], unknown>>> {
 	try {
 		const value = JSON.parse(readFileSync(settingsPath, "utf8")) as { configCheck?: unknown };
-		return value.configCheck && typeof value.configCheck === "object" ? value.configCheck as Record<string, Partial<Record<Finding["kind"], string>>> : {};
+		return value.configCheck && typeof value.configCheck === "object" ? value.configCheck as Record<string, Partial<Record<Finding["kind"], unknown>>> : {};
 	} catch { return {}; }
 }
-export function rememberNo(settingsPath: string, ref: string, finding: Finding): void {
+/** The remembered "no"s for this server, by kind: only records made for `base`, with their reported server value. */
+export function declinedFor(settingsPath: string, ref: string, base: string): Partial<Record<Finding["kind"], string>> {
+	const out: Partial<Record<Finding["kind"], string>> = {};
+	for (const [kind, records] of Object.entries(declined(settingsPath)[ref] ?? {})) {
+		if (!Array.isArray(records)) continue;
+		const hit = records.find(r => r && typeof r === "object" && (r as Decline).base === base && typeof (r as Decline).value === "string");
+		if (hit) out[kind as Finding["kind"]] = (hit as Decline).value;
+	}
+	return out;
+}
+export function rememberNo(settingsPath: string, ref: string, finding: Finding, base: string): void {
 	let value: Record<string, unknown> = {};
 	try { value = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>; } catch (error) {
 		if ((error as { code?: unknown }).code !== "ENOENT") return; // an unreadable pi-tuck.json is left alone
 	}
 	const all = { ...declined(settingsPath) };
-	all[ref] = { ...all[ref], [finding.kind]: finding.server };
+	const prior = all[ref]?.[finding.kind];
+	const records: Decline[] = Array.isArray(prior) ? prior.filter(r => !(r && typeof r === "object" && (r as Decline).base === base)) : [];
+	records.push({ value: finding.server, base });
+	all[ref] = { ...all[ref], [finding.kind]: records };
 	writeFileSync(settingsPath, JSON.stringify({ ...value, configCheck: all }, null, 2) + "\n");
 }
 
@@ -161,22 +193,32 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		const server = serverModel(await response.json(), model.id);
 		if (!server) return;
 		const ref = endpoint.ref;
-		if (server.efforts) serverEfforts.set(ref, server.efforts);
+		if (server.efforts) serverEfforts.set(serverEffortsKey(ref, endpoint.base), server.efforts);
 		read?.();
-		const no = declined(settingsPath)[ref] ?? {};
+		const no = declinedFor(settingsPath, ref, endpoint.base);
 		const open = findings(model as never, server).filter(f => no[f.kind] !== f.server);
 		if (!open.length) return;
 		const lines = open.map(f => f.question.replace(/\?$/, "."));
 		if (deps.ask === false || !ctx.hasUI) { pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: deps.ask === false ? "not asked (modelCheck off)" : "not asked (no UI)" }); return; }
-		const accepted: Finding[] = [];
+		// Take what the file says about where this model is served, before asking: the answers are
+		// saved only if the file still says the same when they come back.
+		const asked = fileAddressing(modelsPath, model.provider, model.id);
+		const accepted: Finding[] = [], declinedFindings: Finding[] = [];
 		for (const f of open) {
 			if (await ctx.ui.confirm(`pi-tuck: ${ref} in models.json`, f.question)) accepted.push(f);
-			else rememberNo(settingsPath, ref, f);
+			else declinedFindings.push(f);
 		}
+		const current = fileAddressing(modelsPath, model.provider, model.id);
+		if (asked === undefined || current === undefined || normBase(current.providerBase) !== normBase(asked.providerBase) || normBase(current.modelBase) !== normBase(asked.modelBase)) {
+			ctx.ui.notify(`pi-tuck: ${ref} now points at ${current?.providerBase ?? current?.modelBase ?? "no server"}, but the answer was asked of ${asked?.providerBase ?? asked?.modelBase ?? "no server"}; nothing was written. Ask again after restarting Pi.`, "warning");
+			pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: "server moved" });
+			return;
+		}
+		for (const f of declinedFindings) rememberNo(settingsPath, ref, f, endpoint.base);
 		let outcome = "declined";
 		if (accepted.length) {
 			const patch = Object.assign({}, ...accepted.map(f => f.patch)) as Finding["patch"];
-			const told = applyPatch(modelsPath, model.provider, model.id, patch, deps.now?.(), endpoint.base);
+			const told = applyPatch(modelsPath, model.provider, model.id, patch, deps.now?.(), asked);
 			ctx.ui.notify(told.text, told.outcome === "updated" ? "info" : "warning");
 			outcome = told.outcome;
 		}
