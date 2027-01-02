@@ -19,10 +19,10 @@ export interface ServerModel { window?: number; efforts?: string[] }
 const EFFORT_RANK = ["xlow", "minimal", "low", "medium", "xmedium", "high", "xhigh", "max"];
 /** The lowest ranked effort a server lists, or undefined. */
 export const lowestEffort = (efforts: readonly string[] | undefined) => EFFORT_RANK.find(e => efforts?.includes(e));
-/** The efforts each provider/model's server listed at this process's check, keyed by the base the check asked: a server move
- * inside one process must not leave the old server's levels under the new one. */
+/** The efforts each provider/model's server listed at this process's check, keyed by the loaded model's baseUrl with the
+ * trailing slash removed: one key function for the store and the read, so a sign-in address or a trailing slash cannot miss. */
 export const serverEfforts = new Map<string, string[]>();
-export const serverEffortsKey = (ref: string, base: string) => `${ref}|${base}`;
+export const serverEffortsKey = (ref: string, base: string) => `${ref}|${base.replace(/\/+$/, "")}`;
 /** This process's check while it runs; the act-now request waits for it rather than go out without the efforts. */
 export let pendingCheck: Promise<void> | undefined;
 export function serverModel(body: unknown, id: string): ServerModel | undefined {
@@ -93,9 +93,10 @@ export function fileAddressing(path: string, provider: string, id: string): File
 	try {
 		const file = JSON.parse(stripComments(readFileSync(path, "utf8"))) as { providers?: Record<string, { baseUrl?: unknown; models?: { id?: unknown; baseUrl?: unknown }[] }> };
 		const entry = file.providers?.[provider];
-		if (!entry) return undefined;
+		const model = entry?.models?.find(m => m.id === id);
+		if (!entry || !model) return undefined; // the exact entry must exist
 		return { providerBase: typeof entry.baseUrl === "string" ? entry.baseUrl : undefined,
-			modelBase: entry.models?.find(m => m.id === id)?.baseUrl as string | undefined };
+			modelBase: typeof model.baseUrl === "string" ? model.baseUrl : undefined };
 	} catch { return undefined; }
 }
 const normBase = (base: string | undefined) => base?.replace(/\/+$/, "");
@@ -188,29 +189,31 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		const endpoint = model ? await customEndpoint(ctx, deps.agentDir) : undefined;
 		if (!model || !endpoint) return;
 		const settingsPath = join(deps.agentDir, "pi-tuck.json"), modelsPath = join(deps.agentDir, "models.json");
+		// Read the target once, where customEndpoint read the file, before the asynchronous lookup:
+		// the exact entry must exist and match the loaded model, and the answers are saved only if
+		// the entry, the file address and the resolved server are all still the same when they return.
+		const asked = fileAddressing(modelsPath, model.provider, model.id);
+		if (!asked) return;
 		const response = await (deps.fetch ?? fetch)(`${endpoint.base}/models`, { headers: endpoint.headers, signal: AbortSignal.timeout(10_000) });
 		if (!response.ok) return;
 		const server = serverModel(await response.json(), model.id);
 		if (!server) return;
 		const ref = endpoint.ref;
-		if (server.efforts) serverEfforts.set(serverEffortsKey(ref, endpoint.base), server.efforts);
+		if (server.efforts) serverEfforts.set(serverEffortsKey(ref, model.baseUrl ?? ""), server.efforts);
 		read?.();
 		const no = declinedFor(settingsPath, ref, endpoint.base);
 		const open = findings(model as never, server).filter(f => no[f.kind] !== f.server);
 		if (!open.length) return;
 		const lines = open.map(f => f.question.replace(/\?$/, "."));
 		if (deps.ask === false || !ctx.hasUI) { pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: deps.ask === false ? "not asked (modelCheck off)" : "not asked (no UI)" }); return; }
-		// Take what the file says about where this model is served, before asking: the answers are
-		// saved only if the file still says the same when they come back.
-		const asked = fileAddressing(modelsPath, model.provider, model.id);
 		const accepted: Finding[] = [], declinedFindings: Finding[] = [];
 		for (const f of open) {
 			if (await ctx.ui.confirm(`pi-tuck: ${ref} in models.json`, f.question)) accepted.push(f);
 			else declinedFindings.push(f);
 		}
-		const current = fileAddressing(modelsPath, model.provider, model.id);
-		if (asked === undefined || current === undefined || normBase(current.providerBase) !== normBase(asked.providerBase) || normBase(current.modelBase) !== normBase(asked.modelBase)) {
-			ctx.ui.notify(`pi-tuck: ${ref} now points at ${current?.providerBase ?? current?.modelBase ?? "no server"}, but the answer was asked of ${asked?.providerBase ?? asked?.modelBase ?? "no server"}; nothing was written. Ask again after restarting Pi.`, "warning");
+		const current = fileAddressing(modelsPath, model.provider, model.id), again = await customEndpoint(ctx, deps.agentDir);
+		if (!current || !again || again.base !== endpoint.base || normBase(current.providerBase) !== normBase(asked.providerBase) || normBase(current.modelBase) !== normBase(asked.modelBase)) {
+			ctx.ui.notify(`pi-tuck: ${ref} now points at ${current?.modelBase ?? current?.providerBase ?? again?.base ?? "no server"}, but the answer was asked of ${asked.modelBase ?? asked.providerBase}; nothing was written. Ask again after restarting Pi.`, "warning");
 			pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: "server moved" });
 			return;
 		}

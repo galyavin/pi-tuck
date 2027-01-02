@@ -296,6 +296,49 @@ test('5b-7: answers are validated before anything is saved: a move voids a no al
 	expect(JSON.parse(readFileSync(path2, 'utf8')).providers['mac-studio'].models[0].contextWindow).toBe(131_072);
 });
 
+test('5b-8: the file moves to server B during the fetch: the yes is refused, nothing written', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	const ctx = { hasUI: true, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {} }) },
+		ui: { confirm: async () => true, notify: () => {} } };
+	const fetch = (async () => { moveProvider(path, 'http://other-server.test/v1'); return new Response(JSON.stringify(current)); }) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(JSON.parse(readFileSync(path, 'utf8')).providers['mac-studio'].models[0].contextWindow).toBe(131_072);
+	expect(readdirSync(dir)).toEqual(['models.json']);
+});
+
+test('5b-9: a sign-in override switches the effective server during confirm: the yes is refused', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	let calls = 0;
+	const ctx = { hasUI: true, model,
+		modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {}, ...(calls++ ? { baseUrl: 'http://other-server.test/v1' } : {}) }) },
+		ui: { confirm: async () => true, notify: () => {} } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(JSON.parse(readFileSync(path, 'utf8')).providers['mac-studio'].models[0].contextWindow).toBe(131_072);
+});
+
+test('5b-10: the model entry is removed during a no: pi-tuck.json records nothing', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	const ctx = { hasUI: true, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {} }) },
+		ui: { confirm: async () => { const file = JSON.parse(readFileSync(path, 'utf8')); file.providers['mac-studio'].models = []; writeFileSync(path, JSON.stringify(file, null, 2) + '\n'); return false; }, notify: () => {} } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(existsSync(join(dir, 'pi-tuck.json'))).toBe(false);
+});
+
+test('5b-11: serverEfforts is readable under the model baseUrl, trailing slash and all', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1/', api: 'openai-completions', maxTokens: 65_536 };
+	const ctx = { hasUI: false, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {} }) }, ui: { notify: () => {} } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(serverEfforts.get(serverEffortsKey('mac-studio/main', 'http://studio.test/v1/'))).toEqual(['high', 'xhigh']);
+	expect(serverEfforts.get(serverEffortsKey('mac-studio/main', 'http://studio.test/v1'))).toEqual(['high', 'xhigh']);
+});
+
 test('modelCheck off: no question even with a UI; the findings still go to the session and the efforts are read', async () => {
 	const dir = temp(), path = modelsFile(dir), before = readFileSync(path, 'utf8');
 	const s = session(dir, { hasUI: true, ask: false });
