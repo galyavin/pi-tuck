@@ -194,6 +194,9 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		// the entry, the file address and the resolved server are all still the same when they return.
 		const asked = fileAddressing(modelsPath, model.provider, model.id);
 		if (!asked) return;
+		// The file must name the server the loaded model runs on (model entry first, then provider).
+		// Pi does not expand variables in baseUrl, so the file value and the loaded value compare as written.
+		if (typeof model.baseUrl === "string" && normBase(asked.modelBase ?? asked.providerBase) !== normBase(model.baseUrl)) return;
 		const response = await (deps.fetch ?? fetch)(`${endpoint.base}/models`, { headers: endpoint.headers, signal: AbortSignal.timeout(10_000) });
 		if (!response.ok) return;
 		const server = serverModel(await response.json(), model.id);
@@ -213,7 +216,7 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 		}
 		const current = fileAddressing(modelsPath, model.provider, model.id), again = await customEndpoint(ctx, deps.agentDir);
 		if (!current || !again || again.base !== endpoint.base || normBase(current.providerBase) !== normBase(asked.providerBase) || normBase(current.modelBase) !== normBase(asked.modelBase)) {
-			ctx.ui.notify(`pi-tuck: ${ref} now points at ${current?.modelBase ?? current?.providerBase ?? again?.base ?? "no server"}, but the answer was asked of ${asked.modelBase ?? asked.providerBase}; nothing was written. Ask again after restarting Pi.`, "warning");
+			ctx.ui.notify(`pi-tuck: ${ref} now points at ${current?.modelBase ?? current?.providerBase ?? "no entry"}, but the answer was asked of ${asked.modelBase ?? asked.providerBase}${again && again.base !== endpoint.base ? `; the resolved server is now ${again.base}, not ${endpoint.base}` : ""}; nothing was written. Ask again after restarting Pi.`, "warning");
 			pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: "server moved" });
 			return;
 		}

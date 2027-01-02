@@ -339,6 +339,36 @@ test('5b-11: serverEfforts is readable under the model baseUrl, trailing slash a
 	expect(serverEfforts.get(serverEffortsKey('mac-studio/main', 'http://studio.test/v1'))).toEqual(['high', 'xhigh']);
 });
 
+test('5b-8b: the file names server B while the loaded model runs on A: no question, nothing saved', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	moveProvider(path, 'http://other-server.test/v1');
+	const asked: string[] = [];
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	const ctx = { hasUI: true, model, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {} }) },
+		ui: { confirm: async (_t: string, q: string) => { asked.push(q); return true; }, notify: () => {} } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(asked).toEqual([]);
+	expect(JSON.parse(readFileSync(path, 'utf8')).providers['mac-studio'].models[0].contextWindow).toBe(131_072);
+	expect(existsSync(join(dir, 'pi-tuck.json'))).toBe(false);
+});
+
+test('5b-9b: a sign-in move during confirm names the resolved servers, old and new', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	const notices: string[] = [];
+	let calls = 0;
+	const ctx = { hasUI: true, model,
+		modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {}, ...(calls++ ? { baseUrl: 'http://other-server.test/v1' } : {}) }) },
+		ui: { confirm: async () => true, notify: (m: string) => { notices.push(m); } } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(notices).toHaveLength(1);
+	expect(notices[0]).toContain('http://other-server.test/v1');
+	expect(notices[0]).toContain('http://studio.test/v1');
+	expect(notices[0]).toMatch(/resolved server is now/);
+});
+
 test('modelCheck off: no question even with a UI; the findings still go to the session and the efforts are read', async () => {
 	const dir = temp(), path = modelsFile(dir), before = readFileSync(path, 'utf8');
 	const s = session(dir, { hasUI: true, ask: false });
