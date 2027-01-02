@@ -214,9 +214,16 @@ export async function checkModel(pi: Pick<ExtensionAPI, "appendEntry">, ctx: Ext
 			if (await ctx.ui.confirm(`pi-tuck: ${ref} in models.json`, f.question)) accepted.push(f);
 			else declinedFindings.push(f);
 		}
-		const current = fileAddressing(modelsPath, model.provider, model.id), again = await customEndpoint(ctx, deps.agentDir);
+		const again = await customEndpoint(ctx, deps.agentDir);
+		// Sample the file only after that last await, directly before either write: a move inside
+		// the lookup itself must refuse too.
+		const current = fileAddressing(modelsPath, model.provider, model.id);
 		if (!current || !again || again.base !== endpoint.base || normBase(current.providerBase) !== normBase(asked.providerBase) || normBase(current.modelBase) !== normBase(asked.modelBase)) {
-			ctx.ui.notify(`pi-tuck: ${ref} now points at ${current?.modelBase ?? current?.providerBase ?? "no entry"}, but the answer was asked of ${asked.modelBase ?? asked.providerBase}${again && again.base !== endpoint.base ? `; the resolved server is now ${again.base}, not ${endpoint.base}` : ""}; nothing was written. Ask again after restarting Pi.`, "warning");
+			const moved: string[] = [];
+			if (normBase(current?.providerBase) !== normBase(asked.providerBase) || normBase(current?.modelBase) !== normBase(asked.modelBase))
+				moved.push(`the file now points at ${current?.modelBase ?? current?.providerBase ?? "no entry"}, but the answer was asked of ${asked.modelBase ?? asked.providerBase}`);
+			if (again && again.base !== endpoint.base) moved.push(`the resolved server is now ${again.base}, not ${endpoint.base}`);
+			ctx.ui.notify(`pi-tuck: ${ref}: ${moved.join("; ") || "the entry changed"}; nothing was written. Ask again after restarting Pi.`, "warning");
 			pi.appendEntry(CONFIG_CHECK_ENTRY, { model: ref, lines, outcome: "server moved" });
 			return;
 		}

@@ -329,6 +329,48 @@ test('5b-10: the model entry is removed during a no: pi-tuck.json records nothin
 	expect(existsSync(join(dir, 'pi-tuck.json'))).toBe(false);
 });
 
+test('5b-12: the file moves inside the final lookup after a no: nothing is recorded', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	let calls = 0;
+	const ctx = { hasUI: true, model,
+		modelRegistry: { getApiKeyAndHeaders: async () => { if (++calls === 2) moveProvider(path, 'http://other-server.test/v1'); return { ok: true, apiKey: 'K', headers: {} }; } },
+		ui: { confirm: async () => false, notify: () => {} } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(existsSync(join(dir, 'pi-tuck.json'))).toBe(false);
+});
+
+test('5b-13: the file moves inside the final lookup after a mixed yes/no: nothing is written', async () => {
+	const dir = temp(), path = modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	let calls = 0;
+	const answers = [true, false];
+	const ctx = { hasUI: true, model,
+		modelRegistry: { getApiKeyAndHeaders: async () => { if (++calls === 2) moveProvider(path, 'http://other-server.test/v1'); return { ok: true, apiKey: 'K', headers: {} }; } },
+		ui: { confirm: async () => answers.shift() ?? false, notify: () => {} } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(existsSync(join(dir, 'pi-tuck.json'))).toBe(false);
+	expect(JSON.parse(readFileSync(path, 'utf8')).providers['mac-studio'].models[0].contextWindow).toBe(131_072);
+});
+
+test('5b-14: a sign-in-only move names the resolved servers, old and new', async () => {
+	const dir = temp(); modelsFile(dir);
+	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1', api: 'openai-completions', maxTokens: 65_536 };
+	let calls = 0;
+	const notices: string[] = [];
+	const ctx = { hasUI: true, model,
+		modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'K', headers: {}, ...(calls++ ? { baseUrl: 'http://other-server.test/v1' } : {}) }) },
+		ui: { confirm: async () => false, notify: (m: string) => { notices.push(m); } } };
+	const fetch = (async () => new Response(JSON.stringify(current))) as never;
+	await checkModel({ appendEntry: () => {} } as never, ctx as never, { agentDir: dir, fetch });
+	expect(notices).toHaveLength(1);
+	expect(notices[0]).toMatch(/http:\/\/other-server\.test\/v1/);
+	expect(notices[0]).toMatch(/http:\/\/studio\.test\/v1/);
+	expect(notices[0]).not.toMatch(/now points at http:\/\/studio\.test\/v1, but the answer was asked of http:\/\/studio\.test\/v1/);
+});
+
 test('5b-11: serverEfforts is readable under the model baseUrl, trailing slash and all', async () => {
 	const dir = temp(), path = modelsFile(dir);
 	const model = { ...oldConfig, provider: 'mac-studio', baseUrl: 'http://studio.test/v1/', api: 'openai-completions', maxTokens: 65_536 };
